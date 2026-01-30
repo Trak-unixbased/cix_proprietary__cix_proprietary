@@ -1,6 +1,6 @@
 [Unit]
 Description=ISP Daemon
-After=network.target load-isp-modules.service
+After=network.target 
 
 [Service]
 Type=simple
