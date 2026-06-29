@@ -1,0 +1,11 @@
+[Unit]
+Description=Auto switch graphics configuration
+Before=gdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/graphics-switch.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,7 @@ Description=ISP Daemon
 After=network.target 
 
 [Service]
+WorkingDirectory=/usr/share/cix/bin
 Type=simple
 Environment=LD_LIBRARY_PATH="/usr/share/cix/lib"
 ExecStart=/usr/share/cix/bin/isp_app -c &
