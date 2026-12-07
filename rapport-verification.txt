@@ -1,0 +1,165 @@
+RAPPORT DE VÉRIFICATION — cix_proprietary pour Orange Pi 6 Plus / Ubuntu 26.04 arm64
+Date : 2026-12-06 23:54 UTC — base amont 6b1952c (CIX P1 2026Q2 RC4)
+
+### packaging/tests/verify.sh
+
+== 1. Scripts shell
+  OK   aucune fin de ligne CRLF (53 scripts)
+  OK   shellcheck (niveau warning) sur tous les scripts
+
+== 2. Manifestes JSON
+  OK   mali.json
+  OK   VkLayer_window_system_integration.json
+  OK   40_cix.json
+
+== 3. systemd / udev
+  OK   graphics-switch.service
+  OK   isp-daemon.service
+  SAUT udevadm verify indisponible (systemd < 253)
+
+== 4. En-têtes et édition de liens (aarch64, armv9-a)
+  OK   C11 -Werror : cix_noe_standard_api.h
+  OK   C++17 -Werror : cix_noe_standard_api.h
+  OK   C11 -Werror : cix_dsp_api.h
+  OK   C++17 -Werror : cix_dsp_api.h
+  OK   édition de liens contre libnoe.so (-Wl,--no-undefined)
+  OK   exécution qemu sans NPU : « noe_init_context -> 66 (?) »
+  OK   appel d'une fonction non exportée -> erreur de compilation explicite
+
+== 5. Paquets construits (/home/claude/src/repo/build/debs)
+  OK   cix-audio-dsp 2026.2~rc4-1 (arm64)
+  OK   cix-gpu-tools 2026.2~rc4-1 (arm64)
+  OK   cix-gpu-umd 2026.2~rc4-1 (arm64)
+  OK   cix-isp-umd 2026.2~rc4-1 (arm64)
+  OK   cix-module-firmware 2026.2~rc4-1 (all)
+  OK   cix-noe-umd 2026.2~rc4-1 (arm64)
+  OK   cix-proprietary 2026.2~rc4-1 (arm64)
+  OK   cix-vpu-umd 2026.2~rc4-1 (all)
+  OK   aucun binaire x86-64 dans les paquets
+
+== 6. Binaires sous qemu-aarch64
+  OK   usr/share/cix/bin/clang se charge et s'exécute (« clang version 15.0.0 »)
+  OK   usr/share/cix/bin/llvm-spirv se charge et s'exécute (« LLVM (http://llvm.org/): »)
+  OK   usr/share/cix/bin/params_parser se charge et s'exécute (« WARN: No available json --version to load  »)
+  OK   usr/bin/malisc se charge et s'exécute (« Could not open module param file '/sys/module/mali_kbase/par »)
+  OK   usr/bin/mali_clcc se charge et s'exécute (« Could not open module param file '/sys/module/mali_kbase/par »)
+  OK   dépendances de 41 ELF arm64 résolues (seule exception attendue : libdrm_cix.so.1 d'isp_app)
+
+== 7. Tests unitaires graphics-switch.sh
+  OK   Résultat : 31 réussi(s), 0 échec(s), 0 ignoré(s)
+
+Bilan : 30 réussi(s), 0 échec(s), 1 ignoré(s)
+
+### packaging/tests/test-graphics-switch.sh
+== Syntaxe
+  OK   sh -n (dash/POSIX)
+  OK   shellcheck -s sh
+== Sans pilote noyau (pas de /dev/mali0)
+  OK   mode mesa
+  OK   aucune entrée CIX
+  OK   raison indiquée
+== mali0 + écran sur le DPU
+  OK   mode cix
+  OK   ld.so.conf + 3 liens actifs
+  OK   lien ICD -> /usr/share/cix/gpu
+  OK   pas d'entrée compat sans /opt/cixgpu-compat/lib
+  OK   GDM : Wayland activé
+  OK   écran détecté journalisé
+  OK   modification signalée (ldconfig)
+  OK   idempotent : aucun ldconfig au 2e passage
+  OK   idempotent : fichier non réécrit
+== mali0 + écran débranché + GPU NVIDIA (sans session Xorg : GNOME 50)
+  OK   mode mesa
+  OK   aucune entrée CIX
+  OK   GDM reste en Wayland
+== mali0 + NVIDIA + session GNOME Xorg disponible
+  OK   GDM passe en Xorg
+== mali0 + GPU AMD
+  OK   mode mesa
+== mali0 sans écran ni GPU discret (carte réseau seule)
+  OK   mode cix (hors écran)
+== Bascule cix -> mesa puis remove
+  OK   mode forcé mesa
+  OK   mode forcé cix
+  OK   remove : tout supprimé
+== Surcharge /etc/default/cix-graphics
+  OK   CIX_GRAPHICS_MODE=mesa respecté
+  OK   CIX_MANAGE_GDM=no : GDM intact
+== Reliquats de l'ancienne version (.disabled, fichier ordinaire)
+  OK   .disabled supprimé
+  OK   fichier ordinaire remplacé par un lien
+== Robustesse
+  OK   sans GDM : succès
+  OK   CIX_GPU_WAIT_SECS invalide toléré
+  OK   argument invalide : code 2
+  OK   status sans état préalable
+
+Résultat : 31 réussi(s), 0 échec(s), 0 ignoré(s)
+
+### packaging/tests/test-install-chroot.sh (chroot Ubuntu, mise à jour depuis paquets CIX 1.0.0 simulés)
+== Installation des paquets d'origine (1.0.0)
+  OK   paquets 1.0.0 installés
+  OK   conffile d'origine présent
+== Mise à jour vers les paquets construits
+  OK   dpkg -i sans erreur
+  OK   cix-gpu-umd 2026.2~rc4-1 configuré
+  OK   cix-gpu-tools 2026.2~rc4-1 configuré
+  OK   cix-vpu-umd 2026.2~rc4-1 configuré
+  OK   cix-audio-dsp 2026.2~rc4-1 configuré
+  OK   cix-noe-umd 2026.2~rc4-1 configuré
+  OK   cix-isp-umd 2026.2~rc4-1 configuré
+  OK   cix-module-firmware 2026.2~rc4-1 configuré
+  OK   cix-proprietary 2026.2~rc4-1 configuré
+  OK   conffile obsolète mali.json retiré
+  OK   unité obsolète /etc/systemd/system retirée
+  OK   unité isp obsolète retirée
+  OK   ld.so.conf d'origine retiré (géré au boot)
+  OK   plus de .so sous /etc
+  OK   unité sous /usr/lib/systemd/system
+  OK   graphics-switch.service activé
+  OK   isp-daemon NON activé (libdrm_cix absente)
+  OK   règle udev sous /usr/lib/udev
+  OK   ancienne règle udev 0666 inactive
+  OK   outils transférés à cix-gpu-tools
+  OK   libmali installée
+  OK   couche WSI hors de /etc
+  OK   libnoe multiarch + lien compat
+  OK   libnoe.a non livrée
+  OK   malisc_host (x86) non livré
+  OK   firmware GPU r54
+  OK   /etc/default/cix-graphics (conffile)
+  OK   aucun fichier livré sous /lib (usr fusionné)
+  OK   page de manuel
+  OK   dpkg --verify propre
+== Simulation d'activation (comme au démarrage)
+  OK   liens actifs après « cix »
+  OK   cible du lien ICD valide
+== Suppression (remove)
+  OK   dpkg -r sans erreur
+  OK   entrées /etc gérées supprimées
+  OK   conffile conservé après remove
+== Purge
+  OK   dpkg -P sans erreur
+  OK   conffile supprimé après purge
+  OK   lien wants supprimé
+  OK   aucun reste sous /opt/cixgpu-pro
+Résultat : 41 réussi(s), 0 échec(s)
+
+### udevadm verify (chroot, systemd 255)
+  nouvelle règle : OK ; règle d'origine : « a comma between tokens is expected »
+
+### lintian (overrides justifiés inclus dans les paquets)
+  erreurs + avertissements : 0
+
+### Reproductibilité
+  2 constructions successives depuis un clone propre : sha256 identiques
+
+### Paquets
+  cix-audio-dsp_2026.2~rc4-1_arm64.deb               1.6M  Depends: libc6 (>= 2.34)
+  cix-gpu-tools_2026.2~rc4-1_arm64.deb                51M  Depends: cix-gpu-umd (= 2026.2~rc4-1), libc6 (>= 2.34), libdrm2, libgcc-s1 (>= 3.0), libstdc++6 (>= 12), libvulkan1, libwayland-client0, libwayland-egl1, libwayland-server0, python3
+  cix-gpu-umd_2026.2~rc4-1_arm64.deb                  21M  Depends: libc6 (>= 2.34), libdrm2, libgcc-s1 (>= 3.0), libstdc++6 (>= 12), libudev1, libwayland-client0, libwayland-server0, libx11-6, libx11-xcb1, libxcb-dri3-0, libxcb-present0, libxcb-sync1, libxcb1, libxshmfence1, kmod, udev
+  cix-isp-umd_2026.2~rc4-1_arm64.deb                 4.1M  Depends: libc6 (>= 2.34), libdrm2, libgcc-s1 (>= 3.0)
+  cix-module-firmware_2026.2~rc4-1_all.deb           280K  Depends: 
+  cix-noe-umd_2026.2~rc4-1_arm64.deb                 2.3M  Depends: libc6 (>= 2.34), libgcc-s1 (>= 3.0), libstdc++6 (>= 11)
+  cix-proprietary_2026.2~rc4-1_arm64.deb             4.0K  Depends: cix-gpu-umd (= 2026.2~rc4-1), cix-vpu-umd (= 2026.2~rc4-1), cix-audio-dsp (= 2026.2~rc4-1), cix-noe-umd (= 2026.2~rc4-1), cix-isp-umd (= 2026.2~rc4-1), cix-module-firmware (= 2026.2~rc4-1)
+  cix-vpu-umd_2026.2~rc4-1_all.deb                   736K  Depends: 

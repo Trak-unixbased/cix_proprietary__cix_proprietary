@@ -1,0 +1,4630 @@
+diff --git a/.gitattributes b/.gitattributes
+index e69de29..592ccd3 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -0,0 +1,25 @@
++# Fins de ligne LF imposées : un script CRLF est inexécutable
++# (« /bin/bash^M: bad interpreter ») et les fichiers de commandes ISP
++# sont lus ligne à ligne par isp_app.
++*.sh        text eol=lf
++*.py        text eol=lf
++*.service   text eol=lf
++*.rules     text eol=lf
++*.json      text eol=lf
++*.pc        text eol=lf
++*.h         text eol=lf
++config_*.txt text eol=lf
++preinst     text eol=lf
++postinst    text eol=lf
++prerm       text eol=lf
++postrm      text eol=lf
++
++# Binaires et firmwares : jamais de conversion
++*.so*       binary
++*.bin       binary
++*.fwb       binary
++*.whl       binary
++*.a         binary
++*.ko        binary
++*.IMG       binary
++*.hex       -text
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..420f248
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,4 @@
++# Artefacts de construction (packaging/build-debs.sh)
++/build/
++__pycache__/
++*.pyc
+diff --git a/CLAUDE.md b/CLAUDE.md
+new file mode 100644
+index 0000000..b90c147
+--- /dev/null
++++ b/CLAUDE.md
+@@ -0,0 +1,60 @@
++# CLAUDE.md
++
++Contexte du dépôt pour les assistants de développement.
++
++## Nature du dépôt
++
++Miroir des livraisons propriétaires **CIX P1** (SoC CD8180 : Orange Pi 6 Plus,
++Radxa Orion O6) : binaires AArch64 précompilés par CIX/Arm et firmwares.
++**Aucun code source compilable.** Dernière livraison amont : « CIX P1 2026Q2
++RC4 RELEASE ».
++
++Plateforme visée : Ubuntu 26.04 LTS (resolute) arm64, noyau 7.x, GNOME 50
++(Wayland seul), glibc 2.43, GCC 16, Python 3.14.
++
++## Arborescence
++
++```
++cix_proprietary-debs/<paquet>/   arborescences amont (racine d'installation)
++  cix-gpu-umd/                   libmali r54, Vulkan/EGL/OpenCL, outils, graphics-switch
++  cix-isp-umd/                   isp_app, calibrations capteurs, scripts CSI/GPIO
++  cix-noe-umd/                   libnoe (NPU), en-tête NOE, roue Python
++  cix-audio-dsp/, cix-vpu-umd/   DSP audio HiFi, firmwares VPU
++  copyright/                     textes de licence amont
++cix_module_fw/                   firmwares périphériques (SFH, LT7911, BT, Wi-Fi, amdgpu)
++packaging/
++  build-debs.sh                  construction des .deb (point d'entrée)
++  lib/elfinfo.py                 permissions + analyse ELF (NEEDED, GLIBC)
++  lib/gendeps.py, shlibs.map     calcul des Depends
++  debian/<paquet>/               control, scripts mainteneur, README.Debian, overrides
++  files/                         fichiers ajoutés (ex. /etc/default/cix-graphics)
++  tests/                         verify.sh, test-graphics-switch.sh, test-install-chroot.sh
++```
++
++## Commandes
++
++```bash
++packaging/build-debs.sh                      # construit build/debs/*.deb
++packaging/build-debs.sh --lintian -c xz
++packaging/tests/verify.sh                    # vérifications complètes
++packaging/tests/test-graphics-switch.sh      # tests unitaires (sans matériel)
++```
++
++## Règles de travail
++
++* Ne jamais modifier un binaire fourni (sauf `patchelf --remove-rpath` sur
++  isp_app/params_parser, documenté). Les corrections portent sur les scripts,
++  unités systemd, règles udev, manifestes JSON, en-têtes et l'empaquetage.
++* Les relocalisations (unités vers `/usr/lib/systemd/system`, règle udev vers
++  `/usr/lib/udev`, couche WSI hors de `/etc`, libnoe vers le multiarch) sont
++  faites par `build-debs.sh`, pas dans l'arborescence amont, pour que les
++  futures livraisons CIX s'appliquent sans conflit.
++* Scripts : fins de ligne LF (`.gitattributes`), POSIX sh pour ce qui tourne au
++  démarrage (`graphics-switch.sh` : dash), bash pour les outils ISP,
++  `shellcheck` sans avertissement.
++* `graphics-switch.sh` est testable hors matériel via `CIX_GS_ROOT` (racine
++  simulée) : ajouter un cas à `tests/test-graphics-switch.sh` pour tout
++  changement de logique.
++* À chaque nouvelle livraison CIX : relancer `verify.sh` (CRLF, manifestes,
++  symboles NOE, dépendances ELF) et comparer les fonctions de l'en-tête NOE
++  aux symboles exportés (`aarch64-linux-gnu-nm -D libnoe.so`).
+diff --git a/cix_proprietary-debs/cix-gpu-umd/etc/ld.so.conf.d/00-cixgpu-pro.conf b/cix_proprietary-debs/cix-gpu-umd/etc/ld.so.conf.d/00-cixgpu-pro.conf
+old mode 100755
+new mode 100644
+diff --git a/cix_proprietary-debs/cix-gpu-umd/etc/systemd/system/graphics-switch.service b/cix_proprietary-debs/cix-gpu-umd/etc/systemd/system/graphics-switch.service
+old mode 100755
+new mode 100644
+index 0394567..c410046
+--- a/cix_proprietary-debs/cix-gpu-umd/etc/systemd/system/graphics-switch.service
++++ b/cix_proprietary-debs/cix-gpu-umd/etc/systemd/system/graphics-switch.service
+@@ -1,11 +1,21 @@
++# Sélection automatique de la pile graphique CIX (Mali propriétaire) / Mesa.
++# Installé par le paquet dans /usr/lib/systemd/system (espace distribution) ;
++# /etc/systemd/system reste réservé aux surcharges de l'administrateur.
+ [Unit]
+-Description=Auto switch graphics configuration
+-Before=gdm.service
++Description=CIX P1 : sélection automatique de la pile graphique
++Documentation=man:ldconfig(8) file:/usr/share/doc/cix-gpu-umd/README.Debian
++# Doit être terminé avant le gestionnaire d'affichage (GDM, SDDM, LightDM).
++Before=display-manager.service gdm.service
++# Les modules (mali_kbase, DPU) et les nœuds udev doivent exister pour que la
++# détection de /dev/mali0 et des connecteurs DRM soit fiable.
++After=systemd-modules-load.service systemd-udev-trigger.service
+ 
+ [Service]
+ Type=oneshot
+-ExecStart=/usr/bin/graphics-switch.sh
+ RemainAfterExit=yes
++ExecStart=/usr/bin/graphics-switch.sh auto
++# Garde-fou : le script attend au plus CIX_GPU_WAIT_SECS (5 s par défaut).
++TimeoutStartSec=60
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/icd.d/mali.json b/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/icd.d/mali.json
+old mode 100755
+new mode 100644
+index 531b623..77710f2
+--- a/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/icd.d/mali.json
++++ b/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/icd.d/mali.json
+@@ -1,7 +1,7 @@
+ {
+     "file_format_version": "1.0.0",
+     "ICD": {
+-        "library_path": "libmali.so",
++        "library_path": "/opt/cixgpu-pro/lib/aarch64-linux-gnu/libmali.so.0",
+         "api_version": "1.4.305"
+     }
+ }
+diff --git a/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json b/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
+old mode 100755
+new mode 100644
+index 7e5c102..8dcf204
+--- a/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
++++ b/cix_proprietary-debs/cix-gpu-umd/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
+@@ -3,7 +3,7 @@
+     "layer": {
+         "name": "VK_LAYER_window_system_integration",
+         "type": "GLOBAL",
+-        "library_path": "./libVkLayer_window_system_integration.so",
++        "library_path": "/opt/cixgpu-pro/lib/aarch64-linux-gnu/libVkLayer_window_system_integration.so",
+         "api_version": "1.4.299",
+         "implementation_version": "1",
+         "description": "Window system integration layer",
+@@ -42,21 +42,6 @@
+                 "entrypoints": [
+                     "vkReleaseSwapchainImagesEXT"
+                 ]
+-            },
+-            {
+-                "spec_version": "1",
+-                "entrypoints": [
+-                    "vkSetSwapchainPresentTimingQueueSizeEXT",
+-                    "vkGetSwapchainTimingPropertiesEXT",
+-                    "vkGetSwapchainTimeDomainPropertiesEXT",
+-                    "vkGetPastPresentationTimingEXT"
+-                ]
+-            },
+-            {
+-                "spec_version": "1",
+-                "entrypoints": [
+-                    "vkWaitForPresentKHR"
+-                ]
+             }
+         ],
+         "disable_environment": {
+diff --git a/cix_proprietary-debs/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules b/cix_proprietary-debs/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules
+old mode 100755
+new mode 100644
+index 5f73aaa..04aba55
+--- a/cix_proprietary-debs/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules
++++ b/cix_proprietary-debs/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules
+@@ -1 +1,12 @@
+-SUBSYSTEM=="dma_heap" MODE="0666"
++# Accès aux tas DMA-BUF (/dev/dma_heap/*) utilisés par libmali (system,
++# protected), libdsp_wrap (dsp) et le démon ISP.
++#
++# Version d'origine : SUBSYSTEM=="dma_heap" MODE="0666"
++#  - virgule manquante entre les paires clé/valeur (syntaxe udev) ;
++#  - 0666 : n'importe quel compte local, y compris un service compromis, pouvait
++#    réserver de la mémoire contiguë (CMA) sans limite -> déni de service.
++#
++# Désormais : groupe « video » + ACL « uaccess » accordée par systemd-logind à
++# l'utilisateur de la session locale active (même modèle que /dev/dri/*).
++# Installé par le paquet dans /usr/lib/udev/rules.d (usr fusionné).
++SUBSYSTEM=="dma_heap", GROUP="video", MODE="0660", TAG+="uaccess"
+diff --git a/cix_proprietary-debs/cix-gpu-umd/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json b/cix_proprietary-debs/cix-gpu-umd/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json
+old mode 100755
+new mode 100644
+index 18841ca..4623c34
+--- a/cix_proprietary-debs/cix-gpu-umd/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json
++++ b/cix_proprietary-debs/cix-gpu-umd/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json
+@@ -1,6 +1,6 @@
+ {
+     "file_format_version" : "1.0.0",
+     "ICD" : {
+-        "library_path" : "libEGL_cix.so"
++        "library_path" : "/opt/cixgpu-pro/lib/aarch64-linux-gnu/libEGL_cix.so.1"
+     }
+ }
+diff --git a/cix_proprietary-debs/cix-gpu-umd/usr/bin/graphics-switch.sh b/cix_proprietary-debs/cix-gpu-umd/usr/bin/graphics-switch.sh
+index a5a0859..c326f3f 100755
+--- a/cix_proprietary-debs/cix-gpu-umd/usr/bin/graphics-switch.sh
++++ b/cix_proprietary-debs/cix-gpu-umd/usr/bin/graphics-switch.sh
+@@ -1,132 +1,341 @@
+ #!/bin/sh
+-set -e
++# =============================================================================
++# graphics-switch.sh — sélection de la pile graphique au démarrage
++#
++# Cible   : CIX P1 / CD8180 (Orange Pi 6 Plus, Radxa Orion O6...), Ubuntu 26.04
++#           aarch64, noyau 7.x, GNOME 50 (session Wayland uniquement).
++#
++# Rôle    : choisir entre
++#             * « cix »  : pilote propriétaire Mali (libmali r54, Vulkan ICD,
++#                          couche WSI, EGL glvnd, libgbm CIX) ;
++#             * « mesa » : pile Mesa de la distribution (panthor/llvmpipe) ou
++#                          GPU discret NVIDIA/AMD.
++#
++# Choix d'architecture :
++#   1. Décider d'abord, appliquer ensuite. L'ancienne version activait le
++#      pilote CIX inconditionnellement puis le désactivait éventuellement :
++#      deux écritures dans /etc, deux bascules GDM et un ldconfig à chaque boot.
++#   2. Idempotence : un fichier n'est réécrit (et ldconfig relancé) que si son
++#      contenu change réellement -> démarrage plus rapide, pas d'usure eMMC/SD.
++#   3. Les entrées actives sous /etc sont des liens symboliques vers des
++#      manifestes de référence livrés dans /usr/share/cix/gpu. Elles ne sont
++#      donc PAS des conffiles dpkg : plus de renommages « .disabled » qui
++#      faisaient poser des questions à dpkg lors des mises à jour.
++#   4. Sans pilote noyau mali_kbase (/dev/mali0), la libmali ne peut pas
++#      fonctionner : activer le pilote CIX dans ce cas remplaçait libgbm/EGL/
++#      Vulkan par une pile inopérante (écran noir sous GDM). On reste sur Mesa.
++#   5. GNOME 50 (Ubuntu 26.04) n'a plus de session Xorg : forcer
++#      « WaylandEnable=false » pour NVIDIA provoquait une boucle de connexion.
++#      Xorg n'est sélectionné que si une session Xorg GNOME existe réellement.
++#   6. Détection des GPU discrets via sysfs (/sys/bus/pci) : plus besoin de
++#      pciutils/lspci, aucun processus externe, résultat identique.
++#
++# Utilisation :
++#   graphics-switch.sh [auto|cix|mesa|status|remove]
++#     auto    (défaut) détection automatique, surchargeable par
++#             CIX_GRAPHICS_MODE dans /etc/default/cix-graphics
++#     cix     force le pilote propriétaire
++#     mesa    force la pile Mesa / GPU discret
++#     status  affiche l'état courant sans rien modifier
++#     remove  supprime toutes les entrées gérées (utilisé par prerm)
++#
++# Codes de retour : 0 succès, 2 argument invalide.
++# =============================================================================
++set -eu
+ 
+-enable_cix_driver() {
+-    echo "/opt/cixgpu-pro/lib/aarch64-linux-gnu" > /etc/ld.so.conf.d/00-cixgpu-pro.conf
+-    echo "/opt/cixgpu-compat/lib/aarch64-linux-gnu" > /etc/ld.so.conf.d/01-cixgpu-compat.conf
+-    # Enable the Wayland session for CIX GPU
+-    /usr/libexec/gdm-runtime-config set daemon WaylandEnable true
+-    /usr/libexec/gdm-runtime-config set daemon XorgEnable false
+-    # Enable Mali Vulkan WSI layer (restore if it was disabled)
+-    if [ -d /etc/vulkan/implicit_layer.d ] && [ -f /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json.disabled ]; then
+-        mv /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json.disabled \
+-           /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
++# --- Constantes --------------------------------------------------------------
++# CIX_GS_ROOT : racine alternative réservée aux tests automatisés
++# (packaging/tests/test-graphics-switch.sh). Vide en production.
++R=${CIX_GS_ROOT:-}
++
++PRO_LIBDIR=/opt/cixgpu-pro/lib/aarch64-linux-gnu
++COMPAT_LIBDIR=/opt/cixgpu-compat/lib/aarch64-linux-gnu
++SHARE_DIR=/usr/share/cix/gpu
++
++LDCONF_PRO=$R/etc/ld.so.conf.d/00-cixgpu-pro.conf
++LDCONF_COMPAT=$R/etc/ld.so.conf.d/01-cixgpu-compat.conf
++
++ICD_SRC=$R$SHARE_DIR/vulkan/icd.d/mali.json
++ICD_LINK=$R/etc/vulkan/icd.d/mali.json
++LAYER_SRC=$R$SHARE_DIR/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
++LAYER_LINK=$R/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
++EGL_SRC=$R$SHARE_DIR/glvnd/egl_vendor.d/40_cix.json
++EGL_LINK=$R/etc/glvnd/egl_vendor.d/40_cix.json
++
++GDM_RC=$R/usr/libexec/gdm-runtime-config
++DEFAULTS_FILE=$R/etc/default/cix-graphics
++STATE_DIR=$R/run/cix-graphics
++
++# Valeurs par défaut (surchargeables dans /etc/default/cix-graphics)
++CIX_GRAPHICS_MODE=auto      # auto | cix | mesa
++CIX_GPU_WAIT_SECS=5         # attente max de /dev/mali0 si le module existe
++CIX_MANAGE_GDM=yes          # yes | no : laisser ce script piloter GDM
++
++CHANGED=0                   # passe à 1 si /etc a été modifié -> ldconfig
++
++# --- Utilitaires -------------------------------------------------------------
++log()  { printf 'graphics-switch: %s\n' "$*" >&2; }  # stderr : n'altère pas les $(...)
++warn() { printf 'graphics-switch: AVERTISSEMENT: %s\n' "$*" >&2; }
++
++# Lecture sûre d'un fichier sysfs : chaîne vide si absent ou illisible (EIO...)
++read_sysfs() {
++    if [ -r "$1" ]; then
++        cat "$1" 2>/dev/null || true
+     fi
+-    # Enable Mali Vulkan ICD (restore if it was disabled)
+-    if [ -d /etc/vulkan/icd.d ] && [ -f /etc/vulkan/icd.d/mali.json.disabled ]; then
+-        mv /etc/vulkan/icd.d/mali.json.disabled /etc/vulkan/icd.d/mali.json
++}
++
++# Écrit $2 dans $1 uniquement si le contenu diffère (écriture atomique).
++write_if_changed() {
++    _file=$1
++    _content=$2
++    if [ -f "$_file" ] && [ ! -L "$_file" ] && [ "$(cat "$_file")" = "$_content" ]; then
++        return 0
+     fi
++    mkdir -p "$(dirname "$_file")"
++    _tmp=$(mktemp "$_file.XXXXXX")
++    printf '%s\n' "$_content" > "$_tmp"
++    chmod 0644 "$_tmp"
++    mv -f "$_tmp" "$_file"
++    CHANGED=1
+ }
+ 
+-disable_cix_driver() {
+-    if [ -f /etc/ld.so.conf.d/00-cixgpu-pro.conf ] || [ -f /etc/ld.so.conf.d/01-cixgpu-compat.conf ]; then
+-        rm -f /etc/ld.so.conf.d/00-cixgpu-pro.conf /etc/ld.so.conf.d/01-cixgpu-compat.conf
++# Crée/actualise le lien symbolique $2 -> $1 de façon atomique (rename(2)).
++link_if_changed() {
++    _target=$1
++    _link=$2
++    if [ ! -e "$_target" ]; then
++        warn "cible absente, lien ignoré : $_target"
++        return 0
+     fi
+-    if [ -d /etc/vulkan/implicit_layer.d ] && [ -f /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json ]; then
+-        mv /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json \
+-           /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json.disabled
+-        echo "Disabling Mali Vulkan WSI layer"
++    if [ -L "$_link" ] && [ "$(readlink "$_link")" = "$_target" ]; then
++        return 0
+     fi
+-    if [ -d /etc/vulkan/icd.d ] && [ -f /etc/vulkan/icd.d/mali.json ]; then
+-        mv /etc/vulkan/icd.d/mali.json /etc/vulkan/icd.d/mali.json.disabled
+-        echo "Disabling Mali Vulkan ICD (mali.json)"
++    mkdir -p "$(dirname "$_link")"
++    _tmp="$_link.tmp.$$"
++    ln -sfn "$_target" "$_tmp"
++    mv -fT "$_tmp" "$_link"
++    CHANGED=1
++}
++
++remove_if_present() {
++    for _p in "$@"; do
++        if [ -e "$_p" ] || [ -L "$_p" ]; then
++            rm -f "$_p"
++            CHANGED=1
++        fi
++    done
++}
++
++# Nettoie les reliquats de l'ancien mécanisme (fichiers renommés .disabled).
++cleanup_legacy() {
++    remove_if_present \
++        "$ICD_LINK.disabled" \
++        "$LAYER_LINK.disabled"
++}
++
++# --- Détection matérielle ----------------------------------------------------
++
++# Vrai si le pilote noyau Mali (kbase) expose /dev/mali0.
++# Si le module existe mais n'est pas encore chargé (début de boot), on attend
++# au plus CIX_GPU_WAIT_SECS secondes ; sinon aucune attente.
++kbase_available() {
++    [ -c "$R/dev/mali0" ] && return 0
++    if [ -d "$R/sys/module/mali_kbase" ] || { [ -z "$R" ] && modinfo mali_kbase >/dev/null 2>&1; }; then
++        _waited=0
++        while [ "$_waited" -lt "$CIX_GPU_WAIT_SECS" ]; do
++            sleep 1
++            _waited=$((_waited + 1))
++            [ -c "$R/dev/mali0" ] && return 0
++        done
+     fi
++    return 1
+ }
+ 
+-# enable CIX driver by default
+-enable_cix_driver
++# Nombre d'écrans branchés sur le DPU CIX (Linlon, ACPI CIXH5010).
++count_dpu_displays() {
++    _cnt=0
++    for _status in "$R"/sys/class/drm/card*-*/status; do
++        [ -f "$_status" ] || continue
++        [ "$(read_sysfs "$_status")" = "connected" ] || continue
++        # /sys/class/drm/card0-HDMI-A-1/status -> card0
++        _conn=${_status#"$R"/sys/class/drm/}
++        _conn=${_conn%%/*}
++        _card=${_conn%%-*}
++        [ -n "$_card" ] || continue
++        _dev=$R/sys/class/drm/$_card/device
++        _drv=""
++        if [ -L "$_dev/driver" ]; then
++            _drv=$(basename "$(readlink "$_dev/driver")")
++        fi
++        if printf '%s %s\n' "$(read_sysfs "$_dev/modalias")" "$_drv" \
++            | grep -qiE 'linlon|CIXH5010'; then
++            _cnt=$((_cnt + 1))
++            log "écran connecté au DPU Linlon : $_conn"
++        fi
++    done
++    echo "$_cnt"
++}
+ 
+-cnt=0
+-for f in /sys/class/drm/card*-*/status; do
+-    # Only check connected displays first (early exit optimization)
+-    if [ -f "$f" ] && [ "$(cat "$f")" = "connected" ]; then
+-        # Extract card path: remove prefix and suffix to get card name
+-        # e.g., /sys/class/drm/card0-HDMI-A-1/status -> card0-HDMI-A-1 -> card0
+-        card_path="${f#/sys/class/drm/}"
+-        card_path="${card_path%%/*}"
+-        # Extract just the card number part (card0, card1, etc.)
+-        card_path="${card_path%%-*}"
++# Positionne DGPU_NVIDIA / DGPU_AMD en parcourant le bus PCI (classe 0x03xx :
++# contrôleur d'affichage VGA 0x0300 ou 3D 0x0302).
++DGPU_NVIDIA=0
++DGPU_AMD=0
++DGPU_SCANNED=0
++detect_dgpu() {
++    [ "$DGPU_SCANNED" -eq 0 ] || return 0
++    DGPU_SCANNED=1
++    for _d in "$R"/sys/bus/pci/devices/*; do
++        [ -d "$_d" ] || continue
++        _class=$(read_sysfs "$_d/class")
++        case "$_class" in
++            0x0300*|0x0302*) ;;
++            *) continue ;;
++        esac
++        case "$(read_sysfs "$_d/vendor")" in
++            0x10de) DGPU_NVIDIA=1; log "GPU NVIDIA détecté ($(basename "$_d"))" ;;
++            0x1002) DGPU_AMD=1;    log "GPU AMD détecté ($(basename "$_d"))" ;;
++        esac
++    done
++}
+ 
+-        if [ -n "$card_path" ]; then
+-            modalias="/sys/class/drm/${card_path}/device/modalias"
++# Une session GNOME Xorg est-elle réellement installée ? (absente sous 26.04)
++xorg_gnome_session_available() {
++    for _s in "$R/usr/share/xsessions/ubuntu-xorg.desktop" \
++              "$R/usr/share/xsessions/gnome-xorg.desktop"; do
++        [ -f "$_s" ] && return 0
++    done
++    return 1
++}
+ 
+-            if [ -f "$modalias" ] && grep -qiE "linlon|CIXH5010" "$modalias"; then
+-                cnt=$((cnt + 1))
+-                echo "Display connected to LINLON DPU at $f"
+-            fi
++# --- Actions -----------------------------------------------------------------
++
++# $1 = wayland | xorg
++gdm_prefer() {
++    [ "$CIX_MANAGE_GDM" = "yes" ] || return 0
++    if [ ! -x "$GDM_RC" ]; then
++        log "gdm-runtime-config absent : configuration GDM inchangée"
++        return 0
++    fi
++    case "$1" in
++        wayland)
++            "$GDM_RC" set daemon WaylandEnable true || warn "échec WaylandEnable=true"
++            "$GDM_RC" set daemon XorgEnable false   || true
++            ;;
++        xorg)
++            "$GDM_RC" set daemon XorgEnable true    || warn "échec XorgEnable=true"
++            "$GDM_RC" set daemon WaylandEnable false || warn "échec WaylandEnable=false"
++            ;;
++    esac
++}
++
++enable_cix_driver() {
++    write_if_changed "$LDCONF_PRO" "$PRO_LIBDIR"
++    # La bibliothèque « compat » n'est fournie que par cix-libglvnd/cix-mesa :
++    # ne référencer ce répertoire que s'il existe (l'ancienne version créait
++    # une entrée ld.so.conf pointant vers un répertoire inexistant).
++    if [ -d "$R$COMPAT_LIBDIR" ]; then
++        write_if_changed "$LDCONF_COMPAT" "$COMPAT_LIBDIR"
++    else
++        remove_if_present "$LDCONF_COMPAT"
++    fi
++    link_if_changed "$ICD_SRC"   "$ICD_LINK"
++    link_if_changed "$LAYER_SRC" "$LAYER_LINK"
++    link_if_changed "$EGL_SRC"   "$EGL_LINK"
++}
++
++disable_cix_driver() {
++    remove_if_present "$LDCONF_PRO" "$LDCONF_COMPAT" \
++                      "$ICD_LINK" "$LAYER_LINK" "$EGL_LINK"
++}
++
++write_state() {
++    mkdir -p "$STATE_DIR"
++    printf 'mode=%s\nreason=%s\n' "$1" "$2" > "$STATE_DIR/state"
++}
++
++finish() {
++    if [ "$CHANGED" -eq 1 ]; then
++        log "configuration modifiée : ldconfig"
++        if [ -z "$R" ]; then
++            ldconfig
+         fi
+     fi
+-done
+-
+-# Only check for GPU if no CIX DPU display is connected (skip unnecessary work)
+-nvidia_present=0
+-amd_present=0
+-if [ "$cnt" -eq 0 ]; then
+-    # Check for NVIDIA and AMD GPU in a single loop (more efficient)
+-    for f in /sys/class/drm/card*/device/vendor; do
+-        if [ -f "$f" ]; then
+-            vendor=$(cat "$f")
+-            case "$vendor" in
+-                "0x10de")
+-                    echo "NVIDIA GPU detected"
+-                    nvidia_present=1
+-                    ;;
+-                "0x1002")
+-                    echo "AMD GPU detected"
+-                    amd_present=1
+-                    ;;
+-            esac
+-            # Exit early if both are found (optional optimization)
+-            if [ "$nvidia_present" -eq 1 ] && [ "$amd_present" -eq 1 ]; then
+-                break
+-            fi
++}
++
++show_status() {
++    if [ -r "$STATE_DIR/state" ]; then
++        cat "$STATE_DIR/state"
++    else
++        echo "mode=inconnu (service non exécuté depuis le démarrage)"
++    fi
++    for _f in "$LDCONF_PRO" "$LDCONF_COMPAT" "$ICD_LINK" "$LAYER_LINK" "$EGL_LINK"; do
++        if [ -e "$_f" ] || [ -L "$_f" ]; then
++            echo "actif   : $_f"
++        else
++            echo "inactif : $_f"
+         fi
+     done
+-    # if dGPU is not present, double check lspci info
+-    if [ "$nvidia_present" -eq 0 ] && [ "$amd_present" -eq 0 ]; then
+-        if lspci -n | grep -E "0300|0302" | grep -q "10de:"; then
+-            echo "NVIDIA GPU detected via lspci"
+-            nvidia_present=1
+-        fi
+-        if lspci -n | grep -E "0300|0302" | grep -q "1002:"; then
+-            echo "AMD GPU detected via lspci"
+-            amd_present=1
++    if [ -c "$R/dev/mali0" ]; then echo "noyau   : /dev/mali0 présent"; else echo "noyau   : /dev/mali0 absent"; fi
++}
++
++# --- Programme principal -----------------------------------------------------
++main() {
++    # Surcharges administrateur (fichier optionnel, format shell clé=valeur).
++    if [ -r "$DEFAULTS_FILE" ]; then
++        # shellcheck source=/dev/null
++        . "$DEFAULTS_FILE"
++    fi
++    case "$CIX_GPU_WAIT_SECS" in
++        ''|*[!0-9]*) warn "CIX_GPU_WAIT_SECS invalide, 5 utilisé"; CIX_GPU_WAIT_SECS=5 ;;
++    esac
++
++    _action=${1:-auto}
++    case "$_action" in
++        status) show_status; return 0 ;;
++        remove) disable_cix_driver; cleanup_legacy; finish; return 0 ;;
++        auto)   _mode=$CIX_GRAPHICS_MODE ;;
++        cix|mesa) _mode=$_action ;;
++        -h|--help) sed -n '2,45p' "$0"; return 0 ;;
++        *) warn "argument inconnu : $_action"; return 2 ;;
++    esac
++
++    cleanup_legacy
++
++    _reason="forcé"
++    if [ "$_mode" = "auto" ]; then
++        if ! kbase_available; then
++            _mode=mesa; _reason="pilote noyau mali_kbase absent (/dev/mali0)"
++        elif [ "$(count_dpu_displays)" -gt 0 ]; then
++            _mode=cix;  _reason="écran sur le DPU CIX"
++        else
++            detect_dgpu
++            if [ "$DGPU_NVIDIA" -eq 1 ] || [ "$DGPU_AMD" -eq 1 ]; then
++                _mode=mesa; _reason="GPU discret sans écran sur le DPU"
++            else
++                _mode=cix;  _reason="aucun GPU discret : rendu hors écran CIX"
++            fi
+         fi
++    elif [ "$_mode" != "cix" ] && [ "$_mode" != "mesa" ]; then
++        warn "CIX_GRAPHICS_MODE=$_mode invalide, mode auto ignoré -> mesa"
++        _mode=mesa; _reason="configuration invalide"
+     fi
+-fi
+-
+-# if display is connected to CIX DPU
+-#     enable CIX driver
+-# elif NVIDIA or AMD GPU is present
+-#     disable CIX driver
+-#     if NVIDIA GPU is present
+-#         set gnome session to Xorg
+-#     elif AMD GPU is present
+-#         set gnome session to Wayland
+-#     fi
+-# else no dGPU present and no display connected to CIX DPU
+-#     enable CIX driver for offscreen
+-# fi
+-
+-if [ "$cnt" -gt 0 ]; then
+-    echo "Enabling CIX driver"
+-    enable_cix_driver
+-elif [ "$nvidia_present" -eq 1 ] || [ "$amd_present" -eq 1 ]; then
+-    echo "Disabling CIX driver"
+-    disable_cix_driver
+-    if [ "$nvidia_present" -eq 1 ]; then
+-        echo "Setting GDM to use Xorg session for NVIDIA GPU"
+-        # Set GDM to use Xorg session for NVIDIA GPU
+-        /usr/libexec/gdm-runtime-config set daemon WaylandEnable false
+-        /usr/libexec/gdm-runtime-config set daemon XorgEnable true
+-    elif [ "$amd_present" -eq 1 ]; then
+-        echo "Setting GDM to use Wayland session for AMD GPU"
+-        # Set GDM to use Wayland session for AMD GPU
+-        /usr/libexec/gdm-runtime-config set daemon WaylandEnable true
+-        /usr/libexec/gdm-runtime-config set daemon XorgEnable false
++
++    log "mode retenu : $_mode ($_reason)"
++    if [ "$_mode" = "cix" ]; then
++        enable_cix_driver
++        gdm_prefer wayland
++    else
++        disable_cix_driver
++        detect_dgpu
++        if [ "$DGPU_NVIDIA" -eq 1 ] && xorg_gnome_session_available; then
++            log "NVIDIA + session Xorg GNOME disponible : GDM en Xorg"
++            gdm_prefer xorg
++        else
++            gdm_prefer wayland
++        fi
+     fi
+-else
+-    echo "Enabling CIX driver for offscreen"
+-    enable_cix_driver
+-fi
+-ldconfig
++    write_state "$_mode" "$_reason"
++    finish
++}
++
++main "$@"
+diff --git a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/ConvMods.py b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/ConvMods.py
+index 5485a82..b0574f5 100755
+--- a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/ConvMods.py
++++ b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/ConvMods.py
+@@ -1,4 +1,4 @@
+-#!/usr/bin/env python
++#!/usr/bin/python3
+ # -----------------------------------------------------------------------------
+ # The proprietary software and information contained in this file is
+ # confidential and may only be used by an authorized person under a valid
+diff --git a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/lit/ProgressBar.py b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/lit/ProgressBar.py
+index fd721db..ec1689a 100755
+--- a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/lit/ProgressBar.py
++++ b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/lit/ProgressBar.py
+@@ -1,4 +1,4 @@
+-#!/usr/bin/env python
++#!/usr/bin/python3
+ 
+ # Source: http://code.activestate.com/recipes/475116/, with
+ # modifications by Daniel Dunbar.
+diff --git a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_irq_latency.sh b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_irq_latency.sh
+index efd0588..072d98e 100755
+--- a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_irq_latency.sh
++++ b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_irq_latency.sh
+@@ -33,15 +33,18 @@ if [ -z "${exec_path}" ]; then
+ 	exit 1
+ fi
+ 
+-rmmod $MALI_KUTF_IRQ_TEST_MODULE
+-rmmod $KUTF_MODULE
++# Correctif : déchargement préalable sans message d'erreur si non chargé.
++rmmod "$MALI_KUTF_IRQ_TEST_MODULE" 2>/dev/null || true
++rmmod "$KUTF_MODULE" 2>/dev/null || true
+ 
+ insmod "$exec_path/$KUTF_MODULE.ko"
+ insmod "$exec_path/$MALI_KUTF_IRQ_TEST_MODULE.ko"
+ 
+ TEST_RUN=$(cat "$IRQ_LATENCY_PATH/run")
+ 
+-echo -n "echo"
+-echo -e "Return Message:\n******RunMessageStart******\n\n$TEST_RUN\n\n******RunMessageEnd******\n"
++# Correctif : sous /bin/sh (dash sur Ubuntu) « echo -e » n'est pas une option :
++# « -e » était imprimé littéralement en tête du rapport ; printf est portable.
++printf '%s' "echo"
++printf 'Return Message:\n******RunMessageStart******\n\n%s\n\n******RunMessageEnd******\n\n' "$TEST_RUN"
+ 
+ echo "$TEST_RUN" | grep "KUTF_RESULT_PASS"
+diff --git a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_mgm_pte_translation_test.sh b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_mgm_pte_translation_test.sh
+index 4f6ee8e..65e8bec 100755
+--- a/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_mgm_pte_translation_test.sh
++++ b/cix_proprietary-debs/cix-gpu-umd/usr/share/cix/bin/mali_base_mgm_pte_translation_test.sh
+@@ -64,7 +64,8 @@ if [ $# -eq 0 ]; then
+ 	echo "No group_id passed will default to testing group_ids 0..15"
+ 	group_ids="$(seq 0 15)"
+ else
+-	group_ids="$(echo $@ | tr ' ' '\n' | sort | uniq)"
++	# Correctif : arguments cités (pas de ré-découpage/globbing), tri numérique.
++	group_ids="$(printf '%s\n' "$@" | sort -n | uniq)"
+ fi
+ 
+ echo "======================================================="
+@@ -73,13 +74,18 @@ echo "======================================================="
+ 
+ results=""
+ for group_id in $group_ids; do
+-	if [ $group_id -gt 15 ] || [ $group_id -lt 0 ]; then
++	# Correctif : rejet explicite des valeurs non numériques (le test [ -gt ]
++	# échouait avec « integer expression expected » et poursuivait).
++	case "$group_id" in
++		''|*[!0-9]*) echo "Error: group_id=$group_id is not a number."; exit 1 ;;
++	esac
++	if [ "$group_id" -gt 15 ] || [ "$group_id" -lt 0 ]; then
+ 		echo "Error: group_id=$group_id. Must be in the range 0 <= x < 16."
+ 		exit 1
+ 	fi
+ 	run_path="${PTE_TRANSLATION_PATH_PARTIAL}/${group_id}/run"
+ 
+-	if [ ! -e $run_path ]; then
++	if [ ! -e "$run_path" ]; then
+ 		echo "Error: path for group_id=$group_id does not exist: $run_path."
+ 		exit 1
+ 	fi
+@@ -89,7 +95,11 @@ for group_id in $group_ids; do
+ 	result="$(cat "$run_path")"
+ 	echo "$result"
+ 
+-	results="$results\n$result"
++	# Correctif : vrai saut de ligne. « \n » dépendait de echo (interprété par
++	# dash, pas par bash) : avec un autre /bin/sh, les résultats étaient collés
++	# sur une seule ligne et le comptage des échecs devenait faux.
++	results="$results
++$result"
+ done
+ echo "======================================================="
+ echo "Result Details"
+@@ -97,7 +107,7 @@ echo "======================================================="
+ echo "$results" | grep "KUTF_RESULT_PASS"
+ echo "$results" | grep "KUTF_RESULT_FAIL"
+ 
+-nr_fail="$(echo "$results" | grep "KUTF_RESULT_FAIL" | wc -l)"
++nr_fail="$(echo "$results" | grep -c "KUTF_RESULT_FAIL" || true)"
+ if [ "$nr_fail" -gt 0 ]; then
+ 	exit 1
+ fi
+diff --git a/cix_proprietary-debs/cix-isp-umd/etc/systemd/system/isp-daemon.service b/cix_proprietary-debs/cix-isp-umd/etc/systemd/system/isp-daemon.service
+old mode 100755
+new mode 100644
+index b0b1d6c..14b71ad
+--- a/cix_proprietary-debs/cix-isp-umd/etc/systemd/system/isp-daemon.service
++++ b/cix_proprietary-debs/cix-isp-umd/etc/systemd/system/isp-daemon.service
+@@ -1,16 +1,36 @@
++# Démon ISP CIX (isp_app). Installé par le paquet dans /usr/lib/systemd/system.
++#
++# Corrections par rapport à la version d'origine :
++#  - « ExecStart=... -c & » : systemd n'interprète pas « & » (pas de shell) ;
++#    il était transmis tel quel à isp_app comme argument parasite.
++#  - StartLimitInterval/StartLimitBurst appartiennent à [Unit] (dans [Service],
++#    systemd les ignore avec un avertissement) ; nom actuel StartLimitIntervalSec.
++#  - Restart=always relançait aussi un arrêt volontaire et bouclait sans fin
++#    quand libdrm_cix.so.1 est absente : on-failure + limite de redémarrage.
++#  - After=network.target était sans rapport : l'ISP dépend des modules noyau
++#    et des nœuds de périphériques créés par udev.
++#  - Durcissement compatible avec l'accès matériel (root requis pour les ioctl).
+ [Unit]
+-Description=ISP Daemon
+-After=network.target 
++Description=CIX P1 : démon ISP (isp_app)
++Documentation=file:/usr/share/doc/cix-isp-umd/README.Debian
++After=systemd-modules-load.service systemd-udev-trigger.service
++ConditionPathExists=/usr/share/cix/bin/isp_app
++StartLimitIntervalSec=60
++StartLimitBurst=5
+ 
+ [Service]
+-WorkingDirectory=/usr/share/cix/bin
+ Type=simple
+-Environment=LD_LIBRARY_PATH="/usr/share/cix/lib"
+-ExecStart=/usr/share/cix/bin/isp_app -c &
+-Restart=always
+-RestartSec=1
+-StartLimitInterval=10
+-StartLimitBurst=5
++WorkingDirectory=/usr/share/cix/bin
++Environment=LD_LIBRARY_PATH=/usr/share/cix/lib
++ExecStart=/usr/share/cix/bin/isp_app -c
++Restart=on-failure
++RestartSec=2
++# isp_app écrit des fichiers de débogage à nom fixe dans /tmp en tant que root
++# (/tmp/vi_pipeline.txt) : un /tmp privé supprime le risque d'attaque par lien.
++PrivateTmp=yes
++NoNewPrivileges=yes
++ProtectHome=read-only
++ProtectControlGroups=yes
+ 
+ [Install]
+ WantedBy=multi-user.target
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerdown.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerdown.sh
+index 97a8b4c..29b7c78 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerdown.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerdown.sh
+@@ -1,34 +1,32 @@
+-#!/bin/bash
+-
+-
+-# GPIO num
+-gpio_base_num=64
+-gpio_pwen_num=18+$gpio_base_num
+-gpio_pwdn_num=15+$gpio_base_num
+-gpio_rst_num=12+$gpio_base_num
+-
+-
+-# export GPIO
+-echo $gpio_pwen_num > /sys/class/gpio/export
+-echo $gpio_pwdn_num > /sys/class/gpio/export
+-echo $gpio_rst_num > /sys/class/gpio/export
+-
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-# set out mode
+-echo "out" > direction
+-# ctrl gpio
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwdn_num || exit
+-echo "out" > direction
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwen_num || exit
+-echo "out" > direction
+-echo 0 > value
+-
+-
+-echo $gpio_pwen_num > /sys/class/gpio/unexport
+-echo $gpio_pwdn_num > /sys/class/gpio/unexport
+-echo $gpio_rst_num > /sys/class/gpio/unexport
+\ No newline at end of file
++#!/bin/bash
++# =============================================================================
++# 1cam_powerdown.sh — mise hors tension d'un capteur caméra (configuration 1 caméra)
++#
++# Séquence GPIO identique à la version d'origine CIX ; corrections :
++# fins de ligne LF, calcul arithmétique des numéros GPIO, base du contrôleur
++# détectée (noyau 6.6 : 64 ; noyau 7.x : numérotation dynamique), gestion
++# d'erreurs. Voir cix-gpio-common.sh pour le détail.
++#
++# Usage : sudo 1cam_powerdown.sh        (CIX_ISP_GPIO_BASE=<n> pour imposer la base)
++# =============================================================================
++set -euo pipefail
++
++# shellcheck source=cix-gpio-common.sh
++. "$(dirname "$(readlink -f "$0")")/cix-gpio-common.sh"
++
++cix_gpio_require_sysfs
++gpio_base=$(cix_gpio_base)
++
++# Décalages des lignes sur le contrôleur (inchangés)
++gpio_pwen=$((gpio_base + 18))   # alimentation capteur
++gpio_pwdn=$((gpio_base + 15))   # power-down (actif bas)
++gpio_rst=$((gpio_base + 12))    # reset (actif bas)
++
++trap cix_gpio_release_all EXIT
++
++# Reset, power-down puis coupure de l'alimentation
++cix_gpio_set "$gpio_rst"  0
++cix_gpio_set "$gpio_pwdn" 0
++cix_gpio_set "$gpio_pwen" 0
++
++info "terminé"
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerup.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerup.sh
+index 475141d..64d1392 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerup.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/1cam_powerup.sh
+@@ -1,42 +1,34 @@
+-#!/bin/bash
+-
+-
+-# GPIO num
+-gpio_base_num=64
+-gpio_pwen_num=18+$gpio_base_num
+-gpio_pwdn_num=15+$gpio_base_num
+-gpio_rst_num=12+$gpio_base_num
+-
+-
+-# export GPIO
+-echo $gpio_pwen_num > /sys/class/gpio/export
+-echo $gpio_pwdn_num > /sys/class/gpio/export
+-echo $gpio_rst_num > /sys/class/gpio/export
+-
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-# set out mode
+-echo "out" > direction
+-# ctrl gpio
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwdn_num || exit
+-echo "out" > direction
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwen_num || exit
+-echo "out" > direction
+-echo 1 > value
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-echo "out" > direction
+-echo 1 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwdn_num || exit
+-echo "out" > direction
+-echo 1 > value
+-
+-
+-echo $gpio_pwen_num > /sys/class/gpio/unexport
+-echo $gpio_pwdn_num > /sys/class/gpio/unexport
+-echo $gpio_rst_num > /sys/class/gpio/unexport
+\ No newline at end of file
++#!/bin/bash
++# =============================================================================
++# 1cam_powerup.sh — mise sous tension d'un capteur caméra (configuration 1 caméra)
++#
++# Séquence GPIO identique à la version d'origine CIX ; corrections :
++# fins de ligne LF, calcul arithmétique des numéros GPIO, base du contrôleur
++# détectée (noyau 6.6 : 64 ; noyau 7.x : numérotation dynamique), gestion
++# d'erreurs. Voir cix-gpio-common.sh pour le détail.
++#
++# Usage : sudo 1cam_powerup.sh        (CIX_ISP_GPIO_BASE=<n> pour imposer la base)
++# =============================================================================
++set -euo pipefail
++
++# shellcheck source=cix-gpio-common.sh
++. "$(dirname "$(readlink -f "$0")")/cix-gpio-common.sh"
++
++cix_gpio_require_sysfs
++gpio_base=$(cix_gpio_base)
++
++# Décalages des lignes sur le contrôleur (inchangés)
++gpio_pwen=$((gpio_base + 18))   # alimentation capteur
++gpio_pwdn=$((gpio_base + 15))   # power-down (actif bas)
++gpio_rst=$((gpio_base + 12))    # reset (actif bas)
++
++trap cix_gpio_release_all EXIT
++
++# Maintien en reset/power-down, alimentation, puis libération
++cix_gpio_set "$gpio_rst"  0
++cix_gpio_set "$gpio_pwdn" 0
++cix_gpio_set "$gpio_pwen" 1
++cix_gpio_set "$gpio_rst"  1
++cix_gpio_set "$gpio_pwdn" 1
++
++info "terminé"
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-devmem-compat.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-devmem-compat.sh
+new file mode 100755
+index 0000000..f3835ae
+--- /dev/null
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-devmem-compat.sh
+@@ -0,0 +1,34 @@
++#!/bin/bash
++# =============================================================================
++# cix-devmem-compat.sh — prérequis communs aux scripts d'initialisation
++# CSI/ISP par accès registre (csi_*.sh, multi_*.sh, clk_reset.sh).
++# À SOURCER, ne pas exécuter.
++#
++# Pourquoi : les scripts d'origine appellent « devmem », qui n'existe pas en
++# commande autonome sur Ubuntu (c'est une applet BusyBox). Ils échouaient donc
++# ligne par ligne en continuant, laissant le matériel à moitié configuré.
++#
++# Limites (non corrigibles côté espace utilisateur) : l'accès /dev/mem aux
++# registres exige root et peut être refusé par CONFIG_STRICT_DEVMEM /
++# CONFIG_IO_STRICT_DEVMEM pour les zones déjà réservées par un pilote noyau.
++# Ces scripts sont des outils de mise au point matérielle : en usage normal,
++# le pilote noyau CSI/ISP programme lui-même ces registres.
++# =============================================================================
++
++# Arrêt à la première écriture registre en échec (séquence non atomique).
++set -euo pipefail
++
++if [ "$(id -u)" -ne 0 ]; then
++    echo "${0##*/}: droits root nécessaires (accès /dev/mem)" >&2
++    exit 1
++fi
++
++if ! command -v devmem >/dev/null 2>&1; then
++    if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx devmem; then
++        # Fonction de substitution : même syntaxe « devmem ADRESSE [LARGEUR [VALEUR]] »
++        devmem() { busybox devmem "$@"; }
++    else
++        echo "${0##*/}: « devmem » introuvable : sudo apt install busybox-static" >&2
++        exit 1
++    fi
++fi
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-gpio-common.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-gpio-common.sh
+new file mode 100644
+index 0000000..772f676
+--- /dev/null
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/cix-gpio-common.sh
+@@ -0,0 +1,119 @@
++#!/bin/bash
++# =============================================================================
++# cix-gpio-common.sh — fonctions GPIO partagées par les scripts d'alimentation
++# des capteurs ISP (1cam_*, lt7911_*). À SOURCER, ne pas exécuter.
++#
++# Problèmes corrigés dans les scripts d'origine :
++#   1. « gpio_pwen_num=18+$gpio_base_num » affecte la CHAÎNE « 18+64 » (pas 82) :
++#      bash n'évalue pas l'arithmétique sans $(( )). L'écriture dans
++#      /sys/class/gpio/export échouait donc systématiquement (EINVAL).
++#   2. Base GPIO codée en dur à 64 : valable sur le noyau CIX 6.6, mais depuis
++#      Linux 6.x la numérotation globale dynamique commence à 512 ; sur un
++#      noyau 7.x le contrôleur visé a une autre base. Elle est désormais
++#      détectée (ou imposée via CIX_ISP_GPIO_BASE).
++#   3. Aucune vérification d'erreur, export non idempotent (EBUSY si la ligne
++#      était déjà exportée), fins de ligne CRLF rendant le script inexécutable.
++#
++# Variables d'environnement :
++#   CIX_ISP_GPIO_BASE   base numérique du contrôleur (outrepasse la détection)
++#   CIX_ISP_GPIO_LABEL  étiquette du contrôleur (/sys/class/gpio/gpiochip*/label)
++# =============================================================================
++
++GPIO_SYSFS=/sys/class/gpio
++# Base historique du contrôleur sur le noyau CIX 6.6 (scripts d'origine).
++CIX_LEGACY_GPIO_BASE=64
++# Premier numéro dynamique depuis Linux 6.x (GPIO_DYNAMIC_BASE).
++CIX_DYNAMIC_GPIO_BASE=512
++# Plus grand décalage de ligne utilisé par les scripts (pwen = 18).
++CIX_MAX_LINE_OFFSET=18
++
++_cix_exported=()
++
++die() { printf '%s: erreur: %s\n' "${0##*/}" "$*" >&2; exit 1; }
++info() { printf '%s: %s\n' "${0##*/}" "$*"; }
++
++cix_gpio_require_sysfs() {
++    [ "$(id -u)" -eq 0 ] || die "droits root nécessaires (écriture dans $GPIO_SYSFS)"
++    if [ ! -w "$GPIO_SYSFS/export" ]; then
++        die "interface sysfs GPIO absente (CONFIG_GPIO_SYSFS désactivé ?). \
++Utiliser libgpiod (paquet gpiod : gpioinfo/gpioset) avec le contrôleur et les décalages indiqués dans ce script."
++    fi
++}
++
++# Vrai si le contrôleur de base $1 existe et couvre les décalages utilisés.
++_cix_chip_fits() {
++    local chip
++    for chip in "$GPIO_SYSFS"/gpiochip*; do
++        [ -r "$chip/base" ] || continue
++        if [ "$(cat "$chip/base")" = "$1" ] \
++            && [ "$(cat "$chip/ngpio")" -gt "$CIX_MAX_LINE_OFFSET" ]; then
++            info "contrôleur GPIO retenu : ${chip##*/} (base $1, étiquette « $(cat "$chip/label") »)"
++            return 0
++        fi
++    done
++    return 1
++}
++
++# Affiche la base du contrôleur GPIO à utiliser sur la sortie standard.
++cix_gpio_base() {
++    local chip candidate
++    if [ -n "${CIX_ISP_GPIO_BASE:-}" ]; then
++        [[ "$CIX_ISP_GPIO_BASE" =~ ^[0-9]+$ ]] || die "CIX_ISP_GPIO_BASE non numérique"
++        echo "$CIX_ISP_GPIO_BASE"
++        return 0
++    fi
++    if [ -n "${CIX_ISP_GPIO_LABEL:-}" ]; then
++        for chip in "$GPIO_SYSFS"/gpiochip*; do
++            if [ "$(cat "$chip/label" 2>/dev/null)" = "$CIX_ISP_GPIO_LABEL" ]; then
++                cat "$chip/base"
++                return 0
++            fi
++        done
++        die "aucun contrôleur GPIO d'étiquette « $CIX_ISP_GPIO_LABEL »"
++    fi
++    # 1) numérotation statique du noyau CIX 6.6 ; 2) même contrôleur décalé de
++    #    la base dynamique (ordre de sonde identique sur noyau 6.x/7.x).
++    for candidate in "$CIX_LEGACY_GPIO_BASE" \
++                     "$((CIX_DYNAMIC_GPIO_BASE + CIX_LEGACY_GPIO_BASE))"; do
++        if _cix_chip_fits "$candidate" >&2; then
++            echo "$candidate"
++            return 0
++        fi
++    done
++    {
++        echo "contrôleurs disponibles (nom base ngpio étiquette) :"
++        for chip in "$GPIO_SYSFS"/gpiochip*; do
++            [ -r "$chip/base" ] || continue
++            echo "  ${chip##*/} $(cat "$chip/base") $(cat "$chip/ngpio") $(cat "$chip/label")"
++        done
++    } >&2
++    die "base GPIO introuvable : définir CIX_ISP_GPIO_BASE ou CIX_ISP_GPIO_LABEL"
++}
++
++# Exporte la ligne $1 si nécessaire (idempotent).
++cix_gpio_export() {
++    local n=$1
++    if [ ! -d "$GPIO_SYSFS/gpio$n" ]; then
++        echo "$n" > "$GPIO_SYSFS/export" || die "export GPIO $n impossible (ligne réservée par un pilote ?)"
++        _cix_exported+=("$n")
++    fi
++}
++
++# Configure la ligne $1 en sortie et lui donne la valeur $2 (0/1).
++cix_gpio_set() {
++    local n=$1 v=$2
++    [[ "$v" == 0 || "$v" == 1 ]] || die "valeur GPIO invalide : $v"
++    cix_gpio_export "$n"
++    echo out > "$GPIO_SYSFS/gpio$n/direction" || die "direction GPIO $n"
++    echo "$v" > "$GPIO_SYSFS/gpio$n/value"    || die "valeur GPIO $n"
++}
++
++# Libère les lignes exportées par ce script (appelé via trap EXIT).
++# Comme dans les scripts d'origine, le niveau de sortie est conservé par le
++# contrôleur après unexport.
++cix_gpio_release_all() {
++    local n
++    for n in "${_cix_exported[@]}"; do
++        echo "$n" > "$GPIO_SYSFS/unexport" 2>/dev/null || true
++    done
++}
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk.sh
+index 012bef8..a26c236 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk.sh
+@@ -1,10 +1,28 @@
+ #!/bin/bash
++# =============================================================================
++# clk.sh — échantillonne 1000 fois l'état des horloges ISP (aclk/sclk) via
++# debugfs, toutes les 100 µs environ.
++#
++# Corrections : « usleep » n'existe plus sur Ubuntu (ancien paquet initscripts)
++# -> « sleep 0.0001 » (GNU coreutils accepte les fractions) ; vérification de
++# debugfs et des droits ; compteur de boucle arithmétique (pas d'expansion
++# d'accolades à 1000 éléments en mémoire).
++# =============================================================================
++set -euo pipefail
+ 
+-for i in {1..1000}
+-do
+-	usleep 100
+-	cat /sys/kernel/debug/clk/isp_aclk/clk_rate 
+-	cat /sys/kernel/debug/clk/isp_sclk/clk_rate
+-	cat /sys/kernel/debug/clk/isp_aclk/clk_enable_count
+-	cat /sys/kernel/debug/clk/isp_sclk/clk_enable_count
++CLK_DIR=/sys/kernel/debug/clk
++ITERATIONS=${1:-1000}
++
++[[ "$ITERATIONS" =~ ^[0-9]+$ ]] || { echo "usage: ${0##*/} [itérations]" >&2; exit 2; }
++[ "$(id -u)" -eq 0 ] || { echo "${0##*/}: droits root nécessaires (debugfs)" >&2; exit 1; }
++for c in isp_aclk isp_sclk; do
++    [ -d "$CLK_DIR/$c" ] || { echo "${0##*/}: $CLK_DIR/$c absent (debugfs monté ? horloge renommée ?)" >&2; exit 1; }
++done
++
++for ((n = 0; n < ITERATIONS; n++)); do
++    sleep 0.0001
++    cat "$CLK_DIR/isp_aclk/clk_rate" \
++        "$CLK_DIR/isp_sclk/clk_rate" \
++        "$CLK_DIR/isp_aclk/clk_enable_count" \
++        "$CLK_DIR/isp_sclk/clk_enable_count"
+ done
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk_reset.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk_reset.sh
+index d4c64fb..c07bec2 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk_reset.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/clk_reset.sh
+@@ -1,9 +1,13 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #CLK
+-devmem 0x0657211c 32 0x00001100		#en_gater_isp_aclk[8] | en_gater_isp_sclk[12]  : enable isp_ack &isp_sclk 
+-devmem 0x06572114 32 0x1070502		#set coef_div_cfg_isp_aclk[27:24] to 1         : set isp_ack to 600M 
+-devmem 0x06572118 32 0x00000001     #set coef_div_cfg_isp_sclk[3:0] to 1           : set isp_sck to 600M 
++devmem 0x0657211c 32 0x00001100		#en_gater_isp_aclk[8] | en_gater_isp_sclk[12]  : enable isp_ack &isp_sclk
++devmem 0x06572114 32 0x1070502		#set coef_div_cfg_isp_aclk[27:24] to 1         : set isp_ack to 600M
++devmem 0x06572118 32 0x00000001     #set coef_div_cfg_isp_sclk[3:0] to 1           : set isp_sck to 600M
+ 
+ #csr_en_csi_rcsu0_apb_clk0[8]       APB_CSI0
+ #csr_en_csi_rcsu0_apb_clk1[9]       APB_CSI1
+@@ -22,7 +26,7 @@ devmem 0x14270310 32 0x7f9f00
+ 
+ 
+ #reset
+-#isp_sreset_n | isp_areset_n | isp_hreset_n | isp_gdcreset_n [12:15]	
++#isp_sreset_n | isp_areset_n | isp_hreset_n | isp_gdcreset_n [12:15]
+ devmem 0x16000400 32 0xffff0fff
+ devmem 0x16000400 32 0xffffffff
+ 
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_3264_2448_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_3264_2448_nv12.txt
+index 62d620c..336daea 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_3264_2448_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_3264_2448_nv12.txt
+@@ -1,20 +1,20 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames
+-dump:camid=0,num=5,period=5
+-
+-#continue 30s
+-sleep:time=30
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++
++#start running
++start
++
++#dump 5frames
++dump:camid=0,num=5,period=5
++
++#continue 30s
++sleep:time=30
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_4224_3136_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_4224_3136_nv12.txt
+index 1a88ae9..34f8431 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_4224_3136_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_1cam_4224_3136_nv12.txt
+@@ -1,20 +1,20 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames
+-dump:camid=0,num=5,period=5
+-
+-#continue 30s
+-sleep:time=30
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++
++#start running
++start
++
++#dump 5frames
++dump:camid=0,num=5,period=5
++
++#continue 30s
++sleep:time=30
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_2cam_1080p_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_2cam_1080p_nv12.txt
+index 03b2ad8..f24606e 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_2cam_1080p_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_2cam_1080p_nv12.txt
+@@ -1,22 +1,22 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5 frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-
+-#continue 60s
+-sleep:time=60
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++
++#start running
++start
++
++#dump 5 frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++
++#continue 60s
++sleep:time=60
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_4cam_1080p_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_4cam_1080p_nv12.txt
+index 1e219a4..3d2c908 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_4cam_1080p_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_offline_4cam_1080p_nv12.txt
+@@ -1,26 +1,26 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-dump:camid=2,num=5,period=5
+-dump:camid=3,num=5,period=5
+-
+-#continue 120s
+-sleep:time=120
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=1,ddrOfflineProcNum=1,ddrOfflineImaType=7,ddrOfflineBayerPattern=0,fps=30
++
++#start running
++start
++
++#dump 5frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++dump:camid=2,num=5,period=5
++dump:camid=3,num=5,period=5
++
++#continue 120s
++sleep:time=120
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_1080p_nv12_3a_log.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_1080p_nv12_3a_log.txt
+index 355e393..1a1664b 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_1080p_nv12_3a_log.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_1080p_nv12_3a_log.txt
+@@ -1,24 +1,24 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames
+-dump:camid=0,num=5,period=5
+-
+-#enable ae/awb log
+-evt:camid=0,type=0,id=0x40102,dirt=0,data=2
+-evt:camid=0,type=0,id=0x40203,dirt=0,data=2
+-
+-#continue 30s
+-sleep:time=30
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++
++#start running
++start
++
++#dump 5frames
++dump:camid=0,num=5,period=5
++
++#enable ae/awb log
++evt:camid=0,type=0,id=0x40102,dirt=0,data=2
++evt:camid=0,type=0,id=0x40203,dirt=0,data=2
++
++#continue 30s
++sleep:time=30
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_3264_2448_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_3264_2448_nv12.txt
+index 1f09612..c7dab0f 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_3264_2448_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_3264_2448_nv12.txt
+@@ -1,20 +1,20 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames
+-dump:camid=0,num=5,period=5
+-
+-#continue 30s
+-sleep:time=30
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
++
++#start running
++start
++
++#dump 5frames
++dump:camid=0,num=5,period=5
++
++#continue 30s
++sleep:time=30
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_4224_3136_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_4224_3136_nv12.txt
+index fb0cee6..df95a1c 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_4224_3136_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_1cam_4224_3136_nv12.txt
+@@ -1,20 +1,20 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,hdr=0,vFmt=NV12,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames
+-dump:camid=0,num=5,period=5
+-
+-#continue 30s
+-sleep:time=30
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,hdr=0,vFmt=NV12,fps=30
++
++#start running
++start
++
++#dump 5frames
++dump:camid=0,num=5,period=5
++
++#continue 30s
++sleep:time=30
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_720p_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_720p_nv12.txt
+index 2b944e2..b36b4ab 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_720p_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_720p_nv12.txt
+@@ -1,22 +1,22 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=1,pWidth=1280,pHeight=720,vWidth=1280,vHeight=720,hdr=0,ddrOffline=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5 frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-
+-#continue 60s
+-sleep:time=60
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=1,pWidth=1280,pHeight=720,vWidth=1280,vHeight=720,hdr=0,ddrOffline=0,fps=30
++
++#start running
++start
++
++#dump 5 frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++
++#continue 60s
++sleep:time=60
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_nv12.txt
+index d6b14fd..28d482c 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_1080p_nv12.txt
+@@ -1,22 +1,22 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,vFmt=NV12,fps=30
+-set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,vFmt=NV12,fps=30
+-
+-#start running
+-start
+-
+-#dump 5 frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-
+-#continue 60s
+-sleep:time=60
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,vFmt=NV12,fps=30
++set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,vFmt=NV12,fps=30
++
++#start running
++start
++
++#dump 5 frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++
++#continue 60s
++sleep:time=60
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_3264_2448_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_3264_2448_nv12.txt
+index 8a79f81..6d7841f 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_3264_2448_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_3264_2448_nv12.txt
+@@ -1,22 +1,22 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
+-set:camid=1,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
+-
+-#start running
+-start
+-
+-#dump 5 frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-
+-#continue 60s
+-sleep:time=60
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
++set:camid=1,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,vFmt=NV12,fps=30
++
++#start running
++start
++
++#dump 5 frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++
++#continue 60s
++sleep:time=60
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_4224_3136_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_4224_3136_nv12.txt
+index d97e5c2..965dda7 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_4224_3136_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_2cam_4224_3136_nv12.txt
+@@ -1,22 +1,22 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,vFmt=NV12,fps=30
+-set:camid=1,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,vFmt=NV12,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-
+-#continue 60s
+-sleep:time=60
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,vFmt=NV12,fps=30
++set:camid=1,pWidth=4224,pHeight=3136,vWidth=4224,vHeight=3136,vFmt=NV12,fps=30
++
++#start running
++start
++
++#dump 5frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++
++#continue 60s
++sleep:time=60
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12.txt
+index 7437097..23bc02f 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12.txt
+@@ -1,26 +1,26 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-dump:camid=2,num=5,period=5
+-dump:camid=3,num=5,period=5
+-
+-#continue 120s
+-sleep:time=120
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++
++#start running
++start
++
++#dump 5frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++dump:camid=2,num=5,period=5
++dump:camid=3,num=5,period=5
++
++#continue 120s
++sleep:time=120
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12_display.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12_display.txt
+index 6a16616..47181a4 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12_display.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_1080p_nv12_display.txt
+@@ -1,28 +1,28 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
+-
+-display:ctrl_id=171,crtc_id=151,plane_id=31,width=1920,height=1080,format=NV12,device=USB1,plane0=Y,plane1=Y,plane2=Y,plane3=Y
+-
+-#start running
+-start
+-
+-#dump 5frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-dump:camid=2,num=5,period=5
+-dump:camid=3,num=5,period=5
+-
+-#continue 120s
+-sleep:time=120
+-
+-#stop running
+-stop
+-
+-#exit running
+-exit
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=1,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=2,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++set:camid=3,pWidth=1920,pHeight=1080,vWidth=1920,vHeight=1080,hdr=0,ddrOffline=0,fps=30
++
++display:ctrl_id=171,crtc_id=151,plane_id=31,width=1920,height=1080,format=NV12,device=USB1,plane0=Y,plane1=Y,plane2=Y,plane3=Y
++
++#start running
++start
++
++#dump 5frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++dump:camid=2,num=5,period=5
++dump:camid=3,num=5,period=5
++
++#continue 120s
++sleep:time=120
++
++#stop running
++stop
++
++#exit running
++exit
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_3264_2448_nv12.txt b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_3264_2448_nv12.txt
+index 48d2b4a..d477a73 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_3264_2448_nv12.txt
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/config_online_4cam_3264_2448_nv12.txt
+@@ -1,26 +1,26 @@
+-#set log level
+-log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
+-
+-#set test case
+-set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
+-set:camid=1,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
+-set:camid=2,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
+-set:camid=3,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
+-
+-#start running
+-start
+-
+-#dump 5frames per camera
+-dump:camid=0,num=5,period=5
+-dump:camid=1,num=5,period=5
+-dump:camid=2,num=5,period=5
+-dump:camid=3,num=5,period=5
+-
+-#continue 120s
+-sleep:time=120
+-
+-#stop running
+-stop
+-
+-#exit running
++#set log level
++log:levelMask=0x3333333333,ispMask=0xffffffffffffffff,sw3aMask=0x7
++
++#set test case
++set:camid=0,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
++set:camid=1,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
++set:camid=2,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
++set:camid=3,pWidth=3264,pHeight=2448,vWidth=3264,vHeight=2448,hdr=0,ddrOffline=0,fps=30
++
++#start running
++start
++
++#dump 5frames per camera
++dump:camid=0,num=5,period=5
++dump:camid=1,num=5,period=5
++dump:camid=2,num=5,period=5
++dump:camid=3,num=5,period=5
++
++#continue 120s
++sleep:time=120
++
++#stop running
++stop
++
++#exit running
+ exit
+\ No newline at end of file
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRGB.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRGB.sh
+index aec3e60..243d09f 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRGB.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRGB.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi0
+ devmem 0x14280004 32 0x1   			#enable front and protocol
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRaw.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRaw.sh
+index 085b1cd..6f284ff 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRaw.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kRaw.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi0
+ devmem 0x14280004 32 0x1   			#enable front and protocol
+@@ -14,7 +18,7 @@ devmem 0x142b0138 32 0x1E00			#stride: size*bits
+ #devmem 0x142b0118 32 0xBFE00000		#bufffer data addr
+ devmem 0x142b0104 32 0x2c007		#data Fomate
+ devmem 0x142b0028 32 0x08700F00		#size : 2160X3840
+-devmem 0x142b0108 32 0x1D00			
++devmem 0x142b0108 32 0x1D00
+ devmem 0x142b000C 32 0x1F			#CNT_EN_CTL
+ devmem 0x142b0004 32 0x4			#DMA_START
+ devmem 0x142b0000 32 0x2			#DMA_BRIDGE_EN
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_10bit.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_10bit.sh
+index 7226e76..79eb76a 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_10bit.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_10bit.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi
+ devmem 0x14280004 32 0x1
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_8bit.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_8bit.sh
+index 6af0608..3d33054 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_8bit.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_ddr_4kyuv422_8bit.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi0
+ devmem 0x14280004 32 0x1   			#enable front and protocol
+@@ -18,4 +22,4 @@ devmem 0x142b0028 32 0x08700F00			#size : 2160X3840
+ devmem 0x142b0108 32 0x1D00
+ devmem 0x142b000C 32 0x1F			#CNT_EN_CTL
+ devmem 0x142b0004 32 0x4			#DMA_START
+-devmem 0x142b0000 32 0x2			#DMA_BRIDGE_EN
+\ No newline at end of file
++devmem 0x142b0000 32 0x2			#DMA_BRIDGE_EN
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp.sh
+index 569f92b..9e48b07 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi
+ devmem 0x14280004 32 0x1
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp_2lane.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp_2lane.sh
+index 4bcc3dd..5b3a0b9 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp_2lane.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/csi_isp_2lane.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #csi
+ devmem 0x14280004 32 0x1
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerdown.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerdown.sh
+index 55cbe2f..b0c0017 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerdown.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerdown.sh
+@@ -1,27 +1,29 @@
+-#!/bin/bash
+-
+-
+-# GPIO num
+-gpio_base_num=64
+-gpio_pwen_num=16+$gpio_base_num
+-gpio_rst_num=12+$gpio_base_num
+-
+-
+-# export GPIO
+-echo $gpio_pwen_num > /sys/class/gpio/export
+-echo $gpio_rst_num > /sys/class/gpio/export
+-
+-
+-cd /sys/class/gpio/gpio$gpio_pwen_num || exit
+-# set out mode
+-echo "out" > direction
+-# ctrl gpio
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-echo "out" > direction
+-echo 0 > value
+-
+-
+-echo $gpio_pwen_num > /sys/class/gpio/unexport
+-echo $gpio_rst_num > /sys/class/gpio/unexport
++#!/bin/bash
++# =============================================================================
++# lt7911_powerdown.sh — mise hors tension du pont DP/Type-C -> MIPI CSI Lontium LT7911
++#
++# Séquence GPIO identique à la version d'origine CIX ; corrections :
++# fins de ligne LF, calcul arithmétique des numéros GPIO, base du contrôleur
++# détectée (noyau 6.6 : 64 ; noyau 7.x : numérotation dynamique), gestion
++# d'erreurs. Voir cix-gpio-common.sh pour le détail.
++#
++# Usage : sudo lt7911_powerdown.sh        (CIX_ISP_GPIO_BASE=<n> pour imposer la base)
++# =============================================================================
++set -euo pipefail
++
++# shellcheck source=cix-gpio-common.sh
++. "$(dirname "$(readlink -f "$0")")/cix-gpio-common.sh"
++
++cix_gpio_require_sysfs
++gpio_base=$(cix_gpio_base)
++
++# Décalages des lignes sur le contrôleur (inchangés)
++gpio_pwen=$((gpio_base + 16))   # alimentation LT7911
++gpio_rst=$((gpio_base + 12))    # reset (actif bas)
++
++trap cix_gpio_release_all EXIT
++
++cix_gpio_set "$gpio_pwen" 0
++cix_gpio_set "$gpio_rst"  0
++
++info "terminé"
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerup.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerup.sh
+index 2a5ccff..6e9e659 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerup.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/lt7911_powerup.sh
+@@ -1,30 +1,30 @@
+-#!/bin/bash
+-
+-
+-# GPIO num
+-gpio_base_num=64
+-gpio_pwen_num=16+$gpio_base_num
+-gpio_rst_num=12+$gpio_base_num
+-
+-
+-# export GPIO
+-echo $gpio_pwen_num > /sys/class/gpio/export
+-echo $gpio_rst_num > /sys/class/gpio/export
+-
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-# set out mode
+-echo "out" > direction
+-# ctrl gpio
+-echo 0 > value
+-
+-cd /sys/class/gpio/gpio$gpio_pwen_num || exit
+-echo "out" > direction
+-echo 1 > value
+-
+-cd /sys/class/gpio/gpio$gpio_rst_num || exit
+-echo "out" > direction
+-echo 1 > value
+-
+-echo $gpio_pwen_num > /sys/class/gpio/unexport
+-echo $gpio_rst_num > /sys/class/gpio/unexport
++#!/bin/bash
++# =============================================================================
++# lt7911_powerup.sh — mise sous tension du pont DP/Type-C -> MIPI CSI Lontium LT7911
++#
++# Séquence GPIO identique à la version d'origine CIX ; corrections :
++# fins de ligne LF, calcul arithmétique des numéros GPIO, base du contrôleur
++# détectée (noyau 6.6 : 64 ; noyau 7.x : numérotation dynamique), gestion
++# d'erreurs. Voir cix-gpio-common.sh pour le détail.
++#
++# Usage : sudo lt7911_powerup.sh        (CIX_ISP_GPIO_BASE=<n> pour imposer la base)
++# =============================================================================
++set -euo pipefail
++
++# shellcheck source=cix-gpio-common.sh
++. "$(dirname "$(readlink -f "$0")")/cix-gpio-common.sh"
++
++cix_gpio_require_sysfs
++gpio_base=$(cix_gpio_base)
++
++# Décalages des lignes sur le contrôleur (inchangés)
++gpio_pwen=$((gpio_base + 16))   # alimentation LT7911
++gpio_rst=$((gpio_base + 12))    # reset (actif bas)
++
++trap cix_gpio_release_all EXIT
++
++cix_gpio_set "$gpio_rst"  0
++cix_gpio_set "$gpio_pwen" 1
++cix_gpio_set "$gpio_rst"  1
++
++info "terminé"
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_RGB.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_RGB.sh
+index 05df7f9..6f10c5d 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_RGB.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_RGB.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #CSI0
+ devmem 0x14280004 32 0x1
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_clk_reset.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_clk_reset.sh
+index 57da6af..8c4190c 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_clk_reset.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multi_clk_reset.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ 
+ devmem 0x14270300 32 0x10000800  	#piexl_sel:CSI0-->CSIDMA0;CSI1-->CSIDMA1    Enable left&right PHY
+@@ -49,7 +53,7 @@ devmem 0x16000404 32 0xffffc003
+ devmem 0x16000404 32 0xffffffff
+ 
+ 
+-devmem 0x14270300 32 0x10000800  
++devmem 0x14270300 32 0x10000800
+ devmem 0x142D0300 32 0x32000800
+-devmem 0x14270300 32 0x10000800  
++devmem 0x14270300 32 0x10000800
+ devmem 0x142D0300 32 0x32000800
+diff --git a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multivlab.sh b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multivlab.sh
+index 801a6c2..66e15a2 100755
+--- a/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multivlab.sh
++++ b/cix_proprietary-debs/cix-isp-umd/usr/share/cix/bin/multivlab.sh
+@@ -1,4 +1,8 @@
+ #!/bin/bash
++# Programmation directe des registres CSI/ISP (outil de mise au point CIX).
++# Correctif : prérequis communs (root, devmem via BusyBox, arrêt sur erreur).
++# shellcheck source=cix-devmem-compat.sh
++. "$(dirname "$(readlink -f "$0")")/cix-devmem-compat.sh"
+ 
+ #CSI0
+ devmem 0x14280004 32 0x1
+diff --git a/cix_proprietary-debs/cix-noe-umd/usr/lib/aarch64-linux-gnu/pkgconfig/cix-noe-umd.pc b/cix_proprietary-debs/cix-noe-umd/usr/lib/aarch64-linux-gnu/pkgconfig/cix-noe-umd.pc
+index 74fc9f1..3339eb3 100644
+--- a/cix_proprietary-debs/cix-noe-umd/usr/lib/aarch64-linux-gnu/pkgconfig/cix-noe-umd.pc
++++ b/cix_proprietary-debs/cix-noe-umd/usr/lib/aarch64-linux-gnu/pkgconfig/cix-noe-umd.pc
+@@ -1,12 +1,19 @@
++# pkg-config pour l'API NOE (NPU Zhouyi/AIPU du CIX P1).
++# Corrections : version alignée sur la bibliothèque livrée (libnoe.so 3.1.0,
++# et non 0.0.1), faute de frappe de la description, édition de liens statique
++# retirée (libnoe.a est incomplet : il référence noe::SerializationHandler,
++# absent de l'archive), libnoe charge libaipudrv.so dynamiquement (dlopen).
++# Le paquet installe libnoe dans le répertoire multiarch standard (liens de
++# compatibilité conservés dans /usr/share/cix/lib) : aucune modification du
++# chemin de recherche du chargeur dynamique n'est nécessaire.
+ prefix=/usr
+ exec_prefix=/usr
+-libdir=${prefix}/share/cix/lib
++libdir=${prefix}/lib/aarch64-linux-gnu
+ includedir=${prefix}/share/cix/include
+ 
+ Name: cix-noe-umd
+-Description: CIX NPU NOE UMD dirver
+-Version: 0.0.1
++Description: CIX NPU NOE user-mode driver
++Version: 3.1.0
+ Requires:
+ Libs: -L${libdir} -lnoe
+-Libs.private: -lm -ldl -lpthread -lrt
+-Cflags: -I${includedir}
++Cflags: -I${includedir} -I${includedir}/npu
+diff --git a/cix_proprietary-debs/cix-noe-umd/usr/share/cix/include/npu/cix_noe_standard_api.h b/cix_proprietary-debs/cix-noe-umd/usr/share/cix/include/npu/cix_noe_standard_api.h
+index 0ff18ca..434f229 100644
+--- a/cix_proprietary-debs/cix-noe-umd/usr/share/cix/include/npu/cix_noe_standard_api.h
++++ b/cix_proprietary-debs/cix-noe-umd/usr/share/cix/include/npu/cix_noe_standard_api.h
+@@ -590,6 +590,32 @@ typedef std::function<int(uint64_t, job_status_t)> job_callback_func_t;
+ typedef int (*job_callback_func_t)(uint64_t job_id, job_status_t job_state);
+ #endif
+ 
++/*
++ * ---------------------------------------------------------------------------
++ * Correctif d'empaquetage (Orange Pi 6 Plus / Ubuntu 26.04) :
++ * les fonctions marquées NOE_API_NOT_IMPLEMENTED sont déclarées dans cet
++ * en-tête mais NE SONT PAS exportées par libnoe.so 3.1.0 (vérifié avec
++ * « nm -D »). Les appeler produisait une erreur tardive et peu explicite à
++ * l'édition de liens (« undefined reference »). Le marquage transforme cette
++ * erreur en diagnostic clair dès la compilation (GCC : attribut error, Clang :
++ * attribut unavailable). Les déclarations elles-mêmes sont inchangées.
++ *
++ * Définir NOE_ALLOW_UNIMPLEMENTED_API avant l'inclusion pour désactiver ce
++ * marquage (par exemple avec une future libnoe qui les fournirait).
++ * ---------------------------------------------------------------------------
++ */
++#ifndef NOE_API_NOT_IMPLEMENTED
++#  if !defined(NOE_ALLOW_UNIMPLEMENTED_API) && defined(__clang__)
++#    define NOE_API_NOT_IMPLEMENTED \
++        __attribute__((unavailable("non implemente dans libnoe.so 3.1.0")))
++#  elif !defined(NOE_ALLOW_UNIMPLEMENTED_API) && defined(__GNUC__)
++#    define NOE_API_NOT_IMPLEMENTED \
++        __attribute__((error("non implemente dans libnoe.so 3.1.0")))
++#  else
++#    define NOE_API_NOT_IMPLEMENTED
++#  endif
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif /* __cplusplus */
+@@ -709,10 +735,10 @@ noe_status_t noe_load_graph(const noe_context_t ctx, const char* graph_file,
+  * @retval NOE_STATUS_ERROR_INVALID_GM
+  */
+ #ifdef __cplusplus
+-noe_status_t noe_load_graph_helper(const noe_context_t ctx, const char* graph_buf,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_load_graph_helper(const noe_context_t ctx, const char* graph_buf,
+     uint32_t graph_size, uint64_t* id, graph_config_t *config = nullptr);
+ #else
+-noe_status_t noe_load_graph_helper(const noe_context_t ctx, const char* graph_buf,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_load_graph_helper(const noe_context_t ctx, const char* graph_buf,
+     uint32_t graph_size, uint64_t* id, graph_config_t *config);
+ #endif
+ 
+@@ -825,9 +851,9 @@ noe_status_t noe_job_infer_async(const noe_context_t ctx, uint64_t job, job_call
+  */
+ #ifdef __cplusplus
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_job_infer_wait(const noe_context_t ctx, uint64_t job, job_status_t* status, job_callback_func_t* cb_func=nullptr, int32_t time_out = 0);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_job_infer_wait(const noe_context_t ctx, uint64_t job, job_status_t* status, job_callback_func_t* cb_func=nullptr, int32_t time_out = 0);
+ #else
+-noe_status_t noe_job_infer_wait(const noe_context_t ctx, uint64_t job, job_status_t* status, job_callback_func_t* cb_func, int32_t time_out);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_job_infer_wait(const noe_context_t ctx, uint64_t job, job_status_t* status, job_callback_func_t* cb_func, int32_t time_out);
+ #endif
+ 
+ /**
+@@ -842,7 +868,7 @@ noe_status_t noe_job_infer_wait(const noe_context_t ctx, uint64_t job, job_statu
+  * @retval NOE_STATUS_ERROR_INVALID_JOB_ID
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_job_concel(const noe_context_t ctx, uint64_t job);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_job_concel(const noe_context_t ctx, uint64_t job);
+ 
+ /**
+  * @brief Clean up a finished job object.
+@@ -870,7 +896,7 @@ noe_status_t noe_clean_job(const noe_context_t ctx, uint64_t job);
+  * @retval NOE_STATUS_ERROR_INVALID_JOB_ID
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_job_set_prior(const noe_context_t ctx, uint64_t job, job_prior_t p_type);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_job_set_prior(const noe_context_t ctx, uint64_t job, job_prior_t p_type);
+ 
+ /**
+  * @brief Get the execution status of an async job (non-blocking).
+@@ -1080,7 +1106,7 @@ noe_status_t noe_get_tensor_shape(const char* cix_model, tensor_type_t type, uin
+  * @retval NOE_STATUS_ERROR_INVALID_TENSOR_ID
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_tensor_attr_by_name(const noe_context_t ctx, uint64_t* id, tensor_type_t type, const char* name, tensor_desc_t* desc);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_tensor_attr_by_name(const noe_context_t ctx, uint64_t* id, tensor_type_t type, const char* name, tensor_desc_t* desc);
+ 
+ /**
+  * @brief Load input tensor data.
+@@ -1098,7 +1124,7 @@ noe_status_t noe_get_tensor_attr_by_name(const noe_context_t ctx, uint64_t* id,
+  * @retval NOE_STATUS_ERROR_INVALID_OP
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_set_input_tensor_data_by_index(const noe_context_t ctx, uint64_t job,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_set_input_tensor_data_by_index(const noe_context_t ctx, uint64_t job,
+     uint32_t index, void* data);
+ 
+ /**
+@@ -1117,7 +1143,7 @@ noe_status_t noe_set_input_tensor_data_by_index(const noe_context_t ctx, uint64_
+  * @retval NOE_STATUS_ERROR_INVALID_OP
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_set_input_tensor_data_by_name(const noe_context_t ctx, uint64_t job,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_set_input_tensor_data_by_name(const noe_context_t ctx, uint64_t job,
+     const char* name, void* data);
+ 
+ /**
+@@ -1137,7 +1163,7 @@ noe_status_t noe_set_input_tensor_data_by_name(const noe_context_t ctx, uint64_t
+  * @retval NOE_STATUS_ERROR_INVALID_OP
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_tensor_data_by_index(const noe_context_t ctx, uint64_t job,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_tensor_data_by_index(const noe_context_t ctx, uint64_t job,
+     tensor_type_t type, uint32_t index, void* data);
+ 
+ /**
+@@ -1157,7 +1183,7 @@ noe_status_t noe_get_tensor_data_by_index(const noe_context_t ctx, uint64_t job,
+  * @retval NOE_STATUS_ERROR_INVALID_OP
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_tensor_data_by_name(const noe_context_t ctx, uint64_t job,
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_tensor_data_by_name(const noe_context_t ctx, uint64_t job,
+     tensor_type_t type, const char* name, void* data);
+ 
+ /**
+@@ -1297,7 +1323,7 @@ noe_status_t noe_finish_batch(const noe_context_t ctx, uint64_t graph_id,
+  * @retval NOE_STATUS_ERROR_INVALID_JOB_ID
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_job_info(const noe_context_t ctx, uint64_t job, job_info_t* info);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_job_info(const noe_context_t ctx, uint64_t job, job_info_t* info);
+ 
+ /**
+  * @brief Bind a created job to an idle core for execution later.
+@@ -1376,7 +1402,7 @@ noe_status_t noe_get_job_info(const noe_context_t ctx, uint64_t job, job_info_t*
+  * @retval NOE_STATUS_ERROR_BUF_FREE_FAIL
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_profiler(const noe_context_t ctx, uint64_t job, void* profiler_info);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_profiler(const noe_context_t ctx, uint64_t job, void* profiler_info);
+ 
+ /**
+  * @brief Save execution log information after the corresponding job ends.
+@@ -1392,7 +1418,7 @@ noe_status_t noe_get_profiler(const noe_context_t ctx, uint64_t job, void* profi
+  *
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_save_log(const noe_context_t ctx, uint64_t job, char* log_buff, char* save_name);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_save_log(const noe_context_t ctx, uint64_t job, char* log_buff, char* save_name);
+ 
+ 
+ /**
+@@ -1428,7 +1454,7 @@ noe_status_t noe_ioctl(const noe_context_t, device_type_t device_type, ioctl_cmd
+  *
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_set_log_level(const noe_context_t ctx, int mode);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_set_log_level(const noe_context_t ctx, int mode);
+ 
+ /**
+  * @brief Get log level.
+@@ -1443,7 +1469,7 @@ noe_status_t noe_set_log_level(const noe_context_t ctx, int mode);
+  *
+  */
+ // TODO(umd): Not implemented in src yet.
+-noe_status_t noe_get_log_level(const noe_context_t ctx, int* mode);
++NOE_API_NOT_IMPLEMENTED noe_status_t noe_get_log_level(const noe_context_t ctx, int* mode);
+ 
+ /**
+  * @brief Set NPU frequency.
+diff --git a/packaging/README.md b/packaging/README.md
+new file mode 100644
+index 0000000..6b2ee99
+--- /dev/null
++++ b/packaging/README.md
+@@ -0,0 +1,85 @@
++# Empaquetage Debian des composants propriétaires CIX P1
++
++Cible : **Orange Pi 6 Plus** (SoC CIX CD8180 / P1, 12 cœurs Armv9.2, Mali-G720),
++**Ubuntu 26.04 LTS arm64**, noyau 7.x. Compatible avec les autres cartes CIX P1
++(Radxa Orion O6/O6N, Minisforum MS-R1).
++
++Le dépôt ne contient pas de code source : uniquement des binaires AArch64 et des
++firmwares précompilés par CIX/Arm. « Construire » = produire des `.deb` propres
++(emplacements conformes à usr fusionné, dépendances calculées, scripts
++mainteneur sûrs) à partir de ces binaires, sans les modifier (seule exception
++documentée : retrait du RPATH de build d'`isp_app`).
++
++## Construire
++
++```bash
++sudo apt install dpkg-dev binutils python3 patchelf   # patchelf : recommandé
++packaging/build-debs.sh                # -> build/debs/*.deb (≈ 2 min, zstd)
++packaging/build-debs.sh --help         # options
++```
++
++Fonctionne sur la carte (arm64) comme sur un poste x86_64 : aucun binaire cible
++n'est exécuté pendant la construction.
++
++| Option | Effet |
++|---|---|
++| `-V 2026.2~rc4-2` | impose la version (défaut : déduite du commit amont « 2026Q2 RC4 ») |
++| `-p cix-gpu-umd,cix-noe-umd` | ne construit que ces paquets |
++| `-c xz` | compression (`zstd` par défaut, `xz`, `gzip`, `none`) |
++| `--with-legacy-module-fw` | ajoute les firmwares BT/Wi-Fi/AMDGPU amont (déconseillé, voir ci-dessous) |
++| `--keep-isp-rpath` | conserve le RPATH `/data/devops/jenkins/...` d'`isp_app` |
++| `--lintian` | contrôle lintian des paquets produits |
++
++## Installer sur la carte
++
++```bash
++sudo apt install ./build/debs/*.deb    # apt résout les dépendances et l'ordre
++# ou, au choix :
++sudo apt install ./build/debs/cix-proprietary_*_arm64.deb ./build/debs/cix-*.deb
++```
++
++> Utiliser `apt` plutôt que `dpkg -i` : lors d'une mise à jour depuis les
++> paquets CIX d'origine, des fichiers passent de `cix-gpu-umd` à
++> `cix-gpu-tools` (Breaks/Replaces) ; apt ordonne correctement, `dpkg -i`
++> exige `--auto-deconfigure`.
++
++## Paquets produits
++
++| Paquet | Arch | Contenu |
++|---|---|---|
++| `cix-gpu-umd` | arm64 | libmali r54 (GLES/EGL/Vulkan/OpenCL), libgbm, couche WSI, firmware CSF, `graphics-switch` |
++| `cix-gpu-tools` | arm64 | compilateurs (mali_clcc, malisc, clang, llvm-spirv), tests d'intégration |
++| `cix-vpu-umd` | all | firmwares du VPU Linlon |
++| `cix-audio-dsp` | arm64 | firmware DSP HiFi, libdsp_wrap, codecs déportés |
++| `cix-noe-umd` | arm64 | libnoe (NPU), en-têtes, pkg-config, roue Python |
++| `cix-isp-umd` | arm64 | démon ISP, calibrations capteurs, scripts de mise au point |
++| `cix-module-firmware` | all | firmwares SFH, images LT7911 |
++| `cix-proprietary` | arm64 | méta-paquet |
++
++## Vérifier
++
++```bash
++sudo apt install shellcheck gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user
++packaging/tests/verify.sh                       # statique + compilation + qemu
++packaging/tests/test-graphics-switch.sh         # tests unitaires (racine simulée)
++sudo debootstrap --variant=minbase noble /srv/c
++sudo packaging/tests/test-install-chroot.sh /srv/c build/debs   # install/upgrade/purge
++```
++
++## Points d'attention (non corrigeables côté espace utilisateur)
++
++* **Pilote noyau** : la libmali r54 exige `mali_kbase` (`/dev/mali0`) de version
++  compatible. Le pilote libre `panthor` du noyau générique n'est pas compatible ;
++  sans `mali_kbase`, `graphics-switch` conserve Mesa (comportement voulu).
++* **`libdrm_cix.so.1`** (requise par `isp_app`) n'est pas dans ce dépôt :
++  `isp-daemon` n'est activé que si elle est présente.
++* **Roue Python `libnoe`** : CPython 3.10 à 3.13 uniquement ; Ubuntu 26.04
++  fournit Python 3.14.3. Utiliser un environnement 3.13 (`uv venv -p 3.13`).
++* **14 fonctions** déclarées dans `cix_noe_standard_api.h` ne sont pas exportées
++  par `libnoe.so 3.1.0` : leur appel échoue désormais à la compilation.
++* **Firmwares BT/Wi-Fi/AMDGPU amont** : non installés par défaut, car un fichier
++  non compressé est chargé avant la version `.zst` de linux-firmware et
++  masquerait les firmwares à jour du noyau 7.x (RTL8852BE de l'Orange Pi 6 Plus :
++  pilotes `rtw89`/`btrtl` + linux-firmware).
++* **GNOME 50** (Ubuntu 26.04) n'a plus de session Xorg : `graphics-switch` ne
++  désactive plus Wayland pour NVIDIA (boucle de connexion sinon).
+diff --git a/packaging/build-debs.sh b/packaging/build-debs.sh
+new file mode 100755
+index 0000000..f0ba160
+--- /dev/null
++++ b/packaging/build-debs.sh
+@@ -0,0 +1,478 @@
++#!/usr/bin/env bash
++# =============================================================================
++# build-debs.sh — construit les paquets .deb des composants propriétaires CIX
++# (SoC CIX P1 / CD8180 : Orange Pi 6 Plus, Radxa Orion O6...) pour
++# Ubuntu 26.04 LTS arm64 à partir de l'arborescence du dépôt.
++#
++# Le dépôt ne contient aucun code source compilable : uniquement des binaires
++# AArch64 précompilés par CIX/Arm. « Construire » consiste donc à :
++#   1. préparer (stager) chaque paquet à partir de cix_proprietary-debs/ et
++#      cix_module_fw/ en corrigeant l'emplacement des fichiers (usr fusionné,
++#      unités systemd sous /usr/lib, pas de binaire sous /etc...) ;
++#   2. normaliser les permissions (Debian Policy) ;
++#   3. calculer les dépendances à partir des en-têtes ELF (DT_NEEDED,
++#      versions GLIBC/GLIBCXX) ;
++#   4. générer DEBIAN/{control,md5sums,conffiles,scripts} puis dpkg-deb.
++#
++# Fonctionne sur un hôte arm64 ou x86_64 (aucune exécution des binaires
++# cibles). Prérequis : bash >= 4, dpkg-deb, readelf (binutils), python3.
++#
++# Usage : packaging/build-debs.sh [options]
++#   -o, --out DIR               répertoire de sortie   (défaut : build/debs)
++#   -V, --version VER           version Debian         (défaut : déduite du
++#                                                        dernier commit amont)
++#   -p, --packages a,b          ne construire que ces paquets
++#   -c, --compress ALGO         zstd | xz | gzip | none (défaut : zstd)
++#       --with-legacy-module-fw inclure firmwares BT/Wi-Fi/AMDGPU (cf. README)
++#       --keep-isp-rpath        conserver le RPATH de build CIX d'isp_app et
++#                               params_parser (retiré par défaut avec patchelf,
++#                               voir stage_cix-isp-umd)
++#       --lintian               lancer lintian sur les paquets produits
++#   -h, --help
++#
++# Variables : DEB_MAINTAINER, DEB_REVISION (défaut 1), SOURCE_DATE_EPOCH.
++# =============================================================================
++set -euo pipefail
++shopt -s nullglob
++
++# --- Chemins -----------------------------------------------------------------
++SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
++SRC=$REPO_ROOT/cix_proprietary-debs
++MODFW=$REPO_ROOT/cix_module_fw
++META=$SCRIPT_DIR/debian
++EXTRA=$SCRIPT_DIR/files
++LIB=$SCRIPT_DIR/lib
++MULTIARCH_LIBDIR=usr/lib/aarch64-linux-gnu
++
++ALL_PACKAGES=(cix-gpu-umd cix-gpu-tools cix-vpu-umd cix-audio-dsp
++              cix-noe-umd cix-isp-umd cix-module-firmware cix-proprietary)
++
++# --- Options -----------------------------------------------------------------
++OUT_DIR=$REPO_ROOT/build/debs
++VERSION=""
++ONLY=""
++COMPRESS=zstd
++WITH_LEGACY_FW=0
++STRIP_ISP_RPATH=1
++RUN_LINTIAN=0
++DEB_MAINTAINER=${DEB_MAINTAINER:-"Trak-unixbased <Trak-unixbased@users.noreply.github.com>"}
++DEB_REVISION=${DEB_REVISION:-1}
++
++log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
++warn() { printf '\033[1;33mAVERTISSEMENT:\033[0m %s\n' "$*" >&2; }
++die()  { printf '\033[1;31mERREUR:\033[0m %s\n' "$*" >&2; exit 1; }
++usage() { sed -n '2,36p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
++
++while [ $# -gt 0 ]; do
++    case "$1" in
++        -o|--out)       OUT_DIR=${2:?}; shift 2 ;;
++        -V|--version)   VERSION=${2:?}; shift 2 ;;
++        -p|--packages)  ONLY=${2:?}; shift 2 ;;
++        -c|--compress)  COMPRESS=${2:?}; shift 2 ;;
++        --with-legacy-module-fw) WITH_LEGACY_FW=1; shift ;;
++        --keep-isp-rpath)        STRIP_ISP_RPATH=0; shift ;;
++        --lintian)               RUN_LINTIAN=1; shift ;;
++        -h|--help)      usage; exit 0 ;;
++        *)              usage >&2; die "option inconnue : $1" ;;
++    esac
++done
++
++case "$COMPRESS" in zstd|xz|gzip|none) ;; *) die "compression invalide : $COMPRESS" ;; esac
++
++# --- Prérequis ---------------------------------------------------------------
++check_prereqs() {
++    local t missing=()
++    for t in dpkg-deb readelf python3 md5sum find sort du; do
++        command -v "$t" >/dev/null 2>&1 || missing+=("$t")
++    done
++    [ "${BASH_VERSINFO[0]}" -ge 4 ] || die "bash >= 4 requis"
++    [ ${#missing[@]} -eq 0 ] || die "outils manquants : ${missing[*]} (apt install dpkg-dev binutils python3)"
++    [ -d "$SRC" ]   || die "arborescence absente : $SRC"
++    [ -d "$MODFW" ] || die "arborescence absente : $MODFW"
++    if [ "$STRIP_ISP_RPATH" -eq 1 ] && ! command -v patchelf >/dev/null 2>&1; then
++        warn "patchelf absent : RPATH de build CIX conservé dans isp_app (apt install patchelf)"
++        STRIP_ISP_RPATH=0
++    fi
++    command -v gzip >/dev/null 2>&1 || die "gzip requis"
++
++    # dpkg-deb >= 1.19.0 : --root-owner-group évite fakeroot.
++    dpkg-deb --help 2>/dev/null | grep -q -- '--root-owner-group' \
++        || die "dpkg-deb trop ancien (--root-owner-group requis, dpkg >= 1.19)"
++}
++
++# --- Version -----------------------------------------------------------------
++# « CIX P1 2026Q2 RC4 RELEASE » -> 2026.2~rc4 ; « CIX P1 2025Q4 RELEASE » ->
++# 2025.4. Le tilde garantit que 2026.2~rc4 < 2026.2 (version finale).
++detect_version() {
++    local subject y q rc
++    if [ -n "$VERSION" ]; then
++        return
++    fi
++    subject=$(git -C "$REPO_ROOT" log -1 --format=%s -- cix_proprietary-debs 2>/dev/null || true)
++    if [[ "$subject" =~ ([0-9]{4})Q([1-4])([[:space:]]+RC([0-9]+))? ]]; then
++        y=${BASH_REMATCH[1]}; q=${BASH_REMATCH[2]}; rc=${BASH_REMATCH[4]}
++        VERSION="$y.$q${rc:+~rc$rc}-$DEB_REVISION"
++    else
++        VERSION="0.0~git$(date -u +%Y%m%d)-$DEB_REVISION"
++        warn "version amont non reconnue (« $subject ») : $VERSION"
++    fi
++    [[ "$VERSION" =~ ^[0-9][A-Za-z0-9.+~:-]*$ ]] || die "version Debian invalide : $VERSION"
++}
++
++# --- Outils de staging -------------------------------------------------------
++STAGE_ROOT=""
++stage_dir() { echo "$STAGE_ROOT/$1"; }
++
++# put SOURCE DESTINATION_RELATIVE : copie en préservant les liens symboliques.
++put() {
++    local src=$1 dst=$2
++    [ -e "$src" ] || [ -L "$src" ] || die "fichier source absent : $src"
++    mkdir -p "$(dirname "$dst")"
++    cp -a "$src" "$dst"
++}
++
++# Copie le contenu d'un répertoire (y compris fichiers cachés).
++put_tree() {
++    local src=$1 dst=$2
++    [ -d "$src" ] || die "répertoire source absent : $src"
++    mkdir -p "$dst"
++    cp -a "$src"/. "$dst"/
++}
++
++install_doc() {
++    local pkg=$1 d copyright
++    d=$(stage_dir "$pkg")/usr/share/doc/$pkg
++    mkdir -p "$d"
++    case "$pkg" in
++        cix-gpu-umd|cix-gpu-tools) copyright=$SRC/cix-gpu-umd/usr/share/doc/cix-gpu-umd/copyright ;;
++        cix-audio-dsp)             copyright=$SRC/cix-audio-dsp/usr/share/doc/cix-audio-dsp/copyright ;;
++        *)                         copyright="" ;;
++    esac
++    if [ -n "$copyright" ]; then
++        install -m 0644 "$copyright" "$d/copyright"
++    else
++        cat > "$d/copyright" <<EOF
++Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
++Upstream-Name: $pkg
++Source: https://github.com/Trak-unixbased/cix_proprietary__cix_proprietary
++
++Files: *
++Copyright: 2024-2026 Cix Technology Group Co., Ltd.
++License: proprietary
++ Logiciel et firmwares propriétaires distribués par Cix Technology Group.
++ Aucun texte de licence n'accompagne ces fichiers dans le dépôt amont ;
++ leur redistribution est soumise aux conditions fixées par CIX.
++EOF
++        chmod 0644 "$d/copyright"
++    fi
++    if [ -f "$META/$pkg/README.Debian" ]; then
++        install -m 0644 "$META/$pkg/README.Debian" "$d/README.Debian"
++    fi
++    # changelog.Debian.gz (obligatoire, paquet non natif) généré à partir de
++    # packaging/debian/changelog.in ; gzip -n : sortie reproductible.
++    sed -e "s|@PACKAGE@|$pkg|g" -e "s|@VERSION@|$VERSION|g" \
++        -e "s|@MAINTAINER@|$DEB_MAINTAINER|g" \
++        -e "s|@DATE@|$(LC_ALL=C date -u -R -d "@$SOURCE_DATE_EPOCH")|g" \
++        "$META/changelog.in" | gzip -9n > "$d/changelog.Debian.gz"
++    chmod 0644 "$d/changelog.Debian.gz"
++    # Surcharges lintian justifiées (propriétés des binaires fournis).
++    if [ -f "$META/$pkg/lintian-overrides" ]; then
++        install -D -m 0644 "$META/$pkg/lintian-overrides" \
++            "$(stage_dir "$pkg")/usr/share/lintian/overrides/$pkg"
++    fi
++}
++
++# --- Staging par paquet ------------------------------------------------------
++stage_cix-gpu-umd() {
++    local s g=$SRC/cix-gpu-umd libdir=opt/cixgpu-pro/lib/aarch64-linux-gnu
++    s=$(stage_dir cix-gpu-umd)
++    put_tree "$g/$libdir" "$s/$libdir"
++    # Couche WSI : binaire déplacé hors de /etc (FHS) à côté de libmali ;
++    # le manifeste référence désormais ce chemin absolu.
++    put "$g/etc/vulkan/implicit_layer.d/libVkLayer_window_system_integration.so" \
++        "$s/$libdir/libVkLayer_window_system_integration.so"
++    put "$g/usr/lib/firmware/mali_csffw.bin" "$s/usr/lib/firmware/mali_csffw.bin"
++    put "$g/usr/bin/graphics-switch.sh" "$s/usr/bin/graphics-switch.sh"
++    put "$g/etc/systemd/system/graphics-switch.service" \
++        "$s/usr/lib/systemd/system/graphics-switch.service"
++    put "$g/lib/udev/rules.d/99-cma-device.rules" \
++        "$s/usr/lib/udev/rules.d/99-cma-device.rules"
++    # Manifestes de référence ; activés par graphics-switch.sh via liens /etc.
++    put "$g/etc/vulkan/icd.d/mali.json" "$s/usr/share/cix/gpu/vulkan/icd.d/mali.json"
++    put "$g/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json" \
++        "$s/usr/share/cix/gpu/vulkan/implicit_layer.d/VkLayer_window_system_integration.json"
++    put "$g/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json" \
++        "$s/usr/share/cix/gpu/glvnd/egl_vendor.d/40_cix.json"
++    # Emplacement attendu par cix-libglvnd (préfixe /opt/cixgpu-compat).
++    put "$g/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json" \
++        "$s/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json"
++    put_tree "$EXTRA/cix-gpu-umd" "$s"
++    mkdir -p "$s/usr/share/man/man8"
++    gzip -9n < "$META/cix-gpu-umd/graphics-switch.sh.8" > "$s/usr/share/man/man8/graphics-switch.sh.8.gz"
++    # Volontairement NON repris : etc/ld.so.conf.d/00-cixgpu-pro.conf (géré par
++    # graphics-switch.sh, il n'est plus un conffile dpkg).
++    install_doc cix-gpu-umd
++}
++
++stage_cix-gpu-tools() {
++    local s g=$SRC/cix-gpu-umd f name
++    s=$(stage_dir cix-gpu-tools)
++    for name in mali_clcc malisc gpu_utilization_clock_tracing; do
++        put "$g/usr/bin/$name" "$s/usr/bin/$name"
++    done
++    mkdir -p "$s/usr/share/cix/bin"
++    for f in "$g"/usr/share/cix/bin/* "$g"/usr/share/cix/bin/.[!.]*; do
++        name=$(basename "$f")
++        case "$name" in
++            # Binaire x86-64 (machine hôte de développement) : inutilisable
++            # sur la carte et interdit dans un paquet arm64.
++            malisc_host) warn "exclu : $name (binaire x86-64)"; continue ;;
++            # Module noyau compilé pour le noyau CIX 6.6 : « invalid module
++            # format » sur un noyau 7.x (vermagic différent).
++            *.ko) warn "exclu : $name (module compilé pour un autre noyau)"; continue ;;
++        esac
++        put "$f" "$s/usr/share/cix/bin/$name"
++    done
++    install_doc cix-gpu-tools
++}
++
++stage_cix-vpu-umd() {
++    local s
++    s=$(stage_dir cix-vpu-umd)
++    put_tree "$SRC/cix-vpu-umd/usr/lib/firmware" "$s/usr/lib/firmware"
++    install_doc cix-vpu-umd
++}
++
++stage_cix-audio-dsp() {
++    local s
++    s=$(stage_dir cix-audio-dsp)
++    put_tree "$SRC/cix-audio-dsp/usr/lib/firmware" "$s/usr/lib/firmware"
++    put_tree "$SRC/cix-audio-dsp/usr/share/cix" "$s/usr/share/cix"
++    # libdsp_wrap.so dans le répertoire multiarch (trouvée sans modifier le
++    # chemin du chargeur) ; lien relatif de compatibilité à l'emplacement amont.
++    mkdir -p "$s/$MULTIARCH_LIBDIR"
++    mv "$s/usr/share/cix/lib/libdsp_wrap.so" "$s/$MULTIARCH_LIBDIR/libdsp_wrap.so"
++    ln -s "../../../lib/aarch64-linux-gnu/libdsp_wrap.so" "$s/usr/share/cix/lib/libdsp_wrap.so"
++    install_doc cix-audio-dsp
++}
++
++stage_cix-noe-umd() {
++    local s n=$SRC/cix-noe-umd lib=usr/share/cix/lib l
++    s=$(stage_dir cix-noe-umd)
++    # Amont : trois COPIES identiques (1,9 Mo chacune) au lieu de liens.
++    # Bibliothèque placée dans le répertoire multiarch standard : plus besoin
++    # d'ajouter /usr/share/cix/lib au chemin global du chargeur.
++    put "$n/$lib/libnoe.so.3.1.0" "$s/$MULTIARCH_LIBDIR/libnoe.so.3.1.0"
++    ln -s libnoe.so.3.1.0 "$s/$MULTIARCH_LIBDIR/libnoe.so.3"
++    # SONAME amont = « libnoe.so » : ce lien est requis À L'EXÉCUTION (et non
++    # seulement pour le développement), d'où sa présence dans ce paquet.
++    ln -s libnoe.so.3.1.0 "$s/$MULTIARCH_LIBDIR/libnoe.so"
++    # Liens relatifs de compatibilité vers l'emplacement amont.
++    mkdir -p "$s/$lib"
++    for l in libnoe.so libnoe.so.3 libnoe.so.3.1.0; do
++        ln -s "../../../lib/aarch64-linux-gnu/$l" "$s/$lib/$l"
++    done
++    put_tree "$n/usr/share/cix/include" "$s/usr/share/cix/include"
++    put_tree "$n/usr/share/cix/pypi" "$s/usr/share/cix/pypi"
++    put_tree "$n/usr/lib/aarch64-linux-gnu/pkgconfig" "$s/usr/lib/aarch64-linux-gnu/pkgconfig"
++    # libnoe.a exclue : archive incomplète (voir README.Debian).
++    install_doc cix-noe-umd
++}
++
++stage_cix-isp-umd() {
++    local s i=$SRC/cix-isp-umd
++    s=$(stage_dir cix-isp-umd)
++    put_tree "$i/usr/share/cix" "$s/usr/share/cix"
++    put "$i/etc/systemd/system/isp-daemon.service" \
++        "$s/usr/lib/systemd/system/isp-daemon.service"
++    if [ "$STRIP_ISP_RPATH" -eq 1 ]; then
++        # RPATH amont : /data/devops/jenkins/... (machine de build CIX). Le
++        # chargeur y cherche libdrm_cix.so.1 AVANT les chemins système : sur un
++        # système où /data existe et appartient à un utilisateur (partition de
++        # données), celui-ci pourrait y déposer une bibliothèque exécutée en
++        # root par isp-daemon (élévation de privilèges). Retrait = seule
++        # modification apportée à un binaire fourni ; --keep-isp-rpath l'évite.
++        local b
++        for b in isp_app params_parser; do
++            patchelf --remove-rpath "$s/usr/share/cix/bin/$b"
++            log "RPATH retiré : $b"
++        done
++    fi
++    install_doc cix-isp-umd
++}
++
++stage_cix-module-firmware() {
++    local s f
++    s=$(stage_dir cix-module-firmware)
++    mkdir -p "$s/usr/lib/firmware" "$s/usr/share/cix/firmware/lt7911"
++    for f in "$MODFW"/sfh_fw/*; do
++        put "$f" "$s/usr/lib/firmware/$(basename "$f")"
++    done
++    put_tree "$MODFW/sensor/lt7911" "$s/usr/share/cix/firmware/lt7911"
++    if [ "$WITH_LEGACY_FW" -eq 1 ]; then
++        warn "firmwares BT/Wi-Fi/AMDGPU amont inclus (--with-legacy-module-fw)"
++        put_tree "$MODFW/bt_fw"   "$s/usr/lib/firmware"
++        put_tree "$MODFW/wlan_fw" "$s/usr/lib/firmware"
++        put_tree "$MODFW/amdgpu_fw" "$s/usr/lib/firmware"
++    fi
++    install_doc cix-module-firmware
++}
++
++stage_cix-proprietary() {
++    install_doc cix-proprietary
++}
++
++# --- Génération des métadonnées ---------------------------------------------
++# Remplace @VERSION@ / @CONFFILES@ dans un script mainteneur.
++render_script() {
++    local src=$1 dst=$2 pkg=$3 conff=""
++    if [ -f "$META/$pkg/maintscript-conffiles" ]; then
++        conff=$(grep -v '^\s*#' "$META/$pkg/maintscript-conffiles" | grep -v '^\s*$' | tr '\n' ' ')
++    fi
++    sed -e "s|@VERSION@|$VERSION|g" -e "s|@CONFFILES@|${conff% }|g" "$src" > "$dst"
++    chmod 0755 "$dst"
++}
++
++# Fusionne « Depends: statiques, @SHLIBS@ » avec les dépendances calculées.
++render_control() {
++    local pkg=$1 shlibs=$2 s size line
++    s=$(stage_dir "$pkg")
++    size=$(du -sk --apparent-size "$s" --exclude=DEBIAN | cut -f1)
++    {
++        while IFS= read -r line; do
++            case "$line" in
++                Depends:*)
++                    line=${line//@SHLIBS@/$shlibs}
++                    # Nettoyage des séparateurs si la liste calculée est vide.
++                    line=$(echo "$line" | sed -e 's/, *,/,/g' -e 's/: *, */: /' -e 's/, *$//')
++                    [ "$line" = "Depends:" ] && continue
++                    ;;
++            esac
++            line=${line//@VERSION@/$VERSION}
++            if [[ "$line" == Package:* ]]; then
++                echo "$line"
++                echo "Version: $VERSION"
++                echo "Maintainer: $DEB_MAINTAINER"
++                echo "Installed-Size: $size"
++                echo "Homepage: https://github.com/Trak-unixbased/cix_proprietary__cix_proprietary"
++                continue
++            fi
++            echo "$line"
++        done < "$META/$pkg/control"
++    } > "$s/DEBIAN/control"
++}
++
++finalize_pkg() {
++    local pkg=$1 shlibs=$2 s script
++    s=$(stage_dir "$pkg")
++    mkdir -p "$s/DEBIAN"
++    render_control "$pkg" "$shlibs"
++    for script in preinst postinst prerm postrm; do
++        [ -f "$META/$pkg/$script" ] && render_script "$META/$pkg/$script" "$s/DEBIAN/$script" "$pkg"
++    done
++    [ -f "$META/$pkg/triggers" ] && install -m 0644 "$META/$pkg/triggers" "$s/DEBIAN/triggers"
++    # conffiles : tout fichier régulier livré sous /etc.
++    if [ -d "$s/etc" ]; then
++        (cd "$s" && find etc -type f | sort | sed 's|^|/|') > "$s/DEBIAN/conffiles"
++        [ -s "$s/DEBIAN/conffiles" ] || rm -f "$s/DEBIAN/conffiles"
++    fi
++    # md5sums (vérification par debsums / dpkg --verify).
++    (cd "$s" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z \
++        | xargs -0r md5sum | sed 's|  \./|  |') > "$s/DEBIAN/md5sums"
++    [ -s "$s/DEBIAN/md5sums" ] || rm -f "$s/DEBIAN/md5sums"
++    chmod 0644 "$s"/DEBIAN/control "$s"/DEBIAN/md5sums 2>/dev/null || true
++    if [ -f "$s/DEBIAN/conffiles" ]; then chmod 0644 "$s/DEBIAN/conffiles"; fi
++}
++
++build_pkg() {
++    local pkg=$1 s arch out
++    s=$(stage_dir "$pkg")
++    arch=$(sed -n 's/^Architecture: //p' "$s/DEBIAN/control")
++    out="$OUT_DIR/${pkg}_${VERSION}_${arch}.deb"
++    local zopt=()
++    case "$COMPRESS" in
++        zstd) zopt=(-Zzstd -z19) ;;
++        xz)   zopt=(-Zxz -z6) ;;
++        gzip) zopt=(-Zgzip -z9) ;;
++        none) zopt=(-Znone) ;;
++    esac
++    # --root-owner-group : fichiers root:root sans fakeroot.
++    # SOURCE_DATE_EPOCH : horodatages reproductibles.
++    dpkg-deb --root-owner-group "${zopt[@]}" --build "$s" "$out" >/dev/null
++    log "paquet : $(basename "$out") ($(du -h "$out" | cut -f1))"
++}
++
++# --- Programme principal -----------------------------------------------------
++main() {
++    check_prereqs
++    detect_version
++    export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$REPO_ROOT" log -1 --format=%ct 2>/dev/null || date +%s)}
++
++    local packages=("${ALL_PACKAGES[@]}") p
++    if [ -n "$ONLY" ]; then
++        IFS=, read -r -a packages <<< "$ONLY"
++        for p in "${packages[@]}"; do
++            [[ " ${ALL_PACKAGES[*]} " == *" $p "* ]] || die "paquet inconnu : $p"
++        done
++    fi
++
++    STAGE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/cix-debs.XXXXXX")
++    trap 'rm -rf "$STAGE_ROOT"' EXIT
++    mkdir -p "$OUT_DIR" "$STAGE_ROOT/.scan"
++    log "version $VERSION, sortie $OUT_DIR"
++
++    for p in "${packages[@]}"; do
++        log "préparation de $p"
++        mkdir -p "$(stage_dir "$p")"
++        "stage_$p"
++        # Artefacts locaux jamais livrés (caches Python, fichiers git).
++        find "$(stage_dir "$p")" \( -name __pycache__ -o -name '*.pyc' \
++            -o -name .gitattributes -o -name .gitignore -o -name .gitkeep \) \
++            -prune -exec rm -rf {} +
++        python3 "$LIB/elfinfo.py" perms "$(stage_dir "$p")" >/dev/null
++        python3 "$LIB/elfinfo.py" scan "$(stage_dir "$p")" > "$STAGE_ROOT/.scan/$p.json"
++    done
++
++    # Garde-fou : aucun binaire d'architecture inattendue dans un paquet.
++    # Légitimes : firmwares (coprocesseurs Cortex-M du SFH = ELF ARM 32 bits,
++    # DSP...) sous usr/lib/firmware, et ELF Xtensa (EM 94) des codecs exécutés
++    # par le DSP audio Cadence HiFi. Un binaire x86-64 (EM 62) est toujours
++    # refusé.
++    python3 - "$STAGE_ROOT/.scan" <<'PY'
++import json, os, sys
++bad = []
++for fn in os.listdir(sys.argv[1]):
++    for f in json.load(open(os.path.join(sys.argv[1], fn)))["foreign"]:
++        firmware = f["path"].startswith("usr/lib/firmware/")
++        if f["machine"] == 62 or not (firmware or f["machine"] == 94):
++            bad.append(f"{fn[:-5]}: {f['path']} (e_machine={f['machine']})")
++if bad:
++    print("binaires d'architecture inattendue :\n  " + "\n  ".join(bad), file=sys.stderr)
++    sys.exit(1)
++PY
++
++    declare -A SHLIBS=()
++    local line
++    while IFS=$'\t' read -r p line; do
++        SHLIBS[$p]=$line
++    done < <(python3 "$LIB/gendeps.py" "$LIB/shlibs.map" "$VERSION" "$STAGE_ROOT/.scan")
++
++    for p in "${packages[@]}"; do
++        finalize_pkg "$p" "${SHLIBS[$p]:-}"
++        build_pkg "$p"
++    done
++
++    if [ "$RUN_LINTIAN" -eq 1 ]; then
++        if command -v lintian >/dev/null 2>&1; then
++            log "lintian"
++            lintian --no-tag-display-limit --suppress-tags-from-file \
++                "$SCRIPT_DIR/lintian-suppress.txt" "$OUT_DIR"/*_"$VERSION"_*.deb || true
++        else
++            warn "lintian absent"
++        fi
++    fi
++    log "terminé : ${#packages[@]} paquet(s) dans $OUT_DIR"
++}
++
++main
+diff --git a/packaging/debian/changelog.in b/packaging/debian/changelog.in
+new file mode 100644
+index 0000000..826764e
+--- /dev/null
++++ b/packaging/debian/changelog.in
+@@ -0,0 +1,20 @@
++@PACKAGE@ (@VERSION@) resolute; urgency=medium
++
++  * Empaquetage pour Ubuntu 26.04 LTS arm64 (CIX P1 / CD8180 : Orange Pi 6
++    Plus, Radxa Orion O6) des binaires de la livraison CIX P1 2026Q2 RC4.
++  * graphics-switch : décision avant application, idempotence, pas de pilote
++    CIX sans mali_kbase (/dev/mali0), GDM jamais forcé en Xorg sous GNOME 50,
++    détection des GPU discrets par sysfs, entrées /etc non suivies par dpkg.
++  * Manifeste de la couche Vulkan WSI : suppression de deux extensions
++    anonymes déclarant des points d'entrée absents du binaire.
++  * Unités systemd sous /usr/lib/systemd/system ; isp-daemon sans « & »
++    parasite ni boucle de redémarrage infinie.
++  * Règle udev dma_heap : groupe video + uaccess au lieu de 0666.
++  * Scripts ISP : fins de ligne LF, numéros GPIO calculés, base GPIO
++    détectée pour le noyau 7.x, devmem via BusyBox, plus de usleep.
++  * libnoe/libdsp_wrap dans le répertoire multiarch ; en-tête NOE marquant
++    les 14 fonctions non exportées ; pkg-config corrigé.
++  * Outils GPU séparés (cix-gpu-tools) ; binaire x86-64 et module noyau 6.6
++    exclus ; firmwares BT/Wi-Fi/AMDGPU amont optionnels.
++
++ -- @MAINTAINER@  @DATE@
+diff --git a/packaging/debian/cix-audio-dsp/control b/packaging/debian/cix-audio-dsp/control
+new file mode 100644
+index 0000000..c25c70e
+--- /dev/null
++++ b/packaging/debian/cix-audio-dsp/control
+@@ -0,0 +1,9 @@
++Package: cix-audio-dsp
++Architecture: arm64
++Section: restricted/libs
++Priority: optional
++Depends: @SHLIBS@
++Description: CIX P1 (CD8180) - DSP audio HiFi (firmware et codecs)
++ Firmware du DSP audio Cadence HiFi, bibliothèque d'accès libdsp_wrap
++ (rpmsg / remoteproc / tas DMA « dsp ») et codecs déportés sur le DSP
++ (Opus, Vorbis, FLAC, MP3, AAC-ELD v2, HE-AAC v2, xHE-AAC).
+diff --git a/packaging/debian/cix-audio-dsp/lintian-overrides b/packaging/debian/cix-audio-dsp/lintian-overrides
+new file mode 100644
+index 0000000..1478ef5
+--- /dev/null
++++ b/packaging/debian/cix-audio-dsp/lintian-overrides
+@@ -0,0 +1,11 @@
++# Codecs et firmware exécutés par le DSP Cadence HiFi (ELF Xtensa), pas par
++# le processeur hôte ; emplacement codé en dur dans libdsp_wrap.so.
++binary-from-other-architecture *
++arch-dependent-file-in-usr-share *
++statically-linked-binary *
++unstripped-binary-or-object *
++shared-library-lacks-prerequisites *
++# libdsp_wrap.so est livrée sans SONAME par CIX ; elle est placée dans le
++# répertoire multiarch pour être trouvée sans modifier le chemin du chargeur.
++# Ajouter un SONAME imposerait de modifier le binaire fourni.
++sharedobject-in-library-directory-missing-soname [usr/lib/aarch64-linux-gnu/libdsp_wrap.so]
+diff --git a/packaging/debian/cix-audio-dsp/triggers b/packaging/debian/cix-audio-dsp/triggers
+new file mode 100644
+index 0000000..407c7e3
+--- /dev/null
++++ b/packaging/debian/cix-audio-dsp/triggers
+@@ -0,0 +1 @@
++activate-noawait update-initramfs
+diff --git a/packaging/debian/cix-gpu-tools/control b/packaging/debian/cix-gpu-tools/control
+new file mode 100644
+index 0000000..a2ca43c
+--- /dev/null
++++ b/packaging/debian/cix-gpu-tools/control
+@@ -0,0 +1,13 @@
++Package: cix-gpu-tools
++Architecture: arm64
++Section: restricted/devel
++Priority: optional
++Depends: @SHLIBS@, python3
++Replaces: cix-gpu-umd (<< @VERSION@)
++Breaks: cix-gpu-umd (<< @VERSION@)
++Description: CIX P1 (CD8180) - outils GPU Mali (compilateurs, tests)
++ Compilateurs de noyaux OpenCL (mali_clcc, clang, llvm-spirv), compilateur
++ hors ligne de shaders (malisc), outils de traçage et suites de tests
++ d'intégration EGL/GLES/Vulkan/OpenCL fournis par Arm et CIX.
++ .
++ Séparé de cix-gpu-umd pour alléger le pilote d'exécution (~140 Mo).
+diff --git a/packaging/debian/cix-gpu-tools/lintian-overrides b/packaging/debian/cix-gpu-tools/lintian-overrides
+new file mode 100644
+index 0000000..5d4a0bd
+--- /dev/null
++++ b/packaging/debian/cix-gpu-tools/lintian-overrides
+@@ -0,0 +1,9 @@
++# Disposition amont : outils et tests installés dans /usr/share/cix/bin,
++# chemin attendu par les scripts et la documentation CIX/Arm.
++arch-dependent-file-in-usr-share *
++# Binaires précompilés par Arm/CIX : non modifiés.
++unstripped-binary-or-object *
++hardening-no-pie *
++no-manual-page *
++# Fichier copyright fourni tel quel par CIX (CLUF Arm Mali + MIT).
++copyright-without-copyright-notice
+diff --git a/packaging/debian/cix-gpu-umd/README.Debian b/packaging/debian/cix-gpu-umd/README.Debian
+new file mode 100644
+index 0000000..9498680
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/README.Debian
+@@ -0,0 +1,32 @@
++cix-gpu-umd pour Ubuntu 26.04 (CIX P1 / CD8180)
++================================================
++
++Prérequis noyau
++---------------
++La libmali r54 dialogue uniquement avec le pilote noyau Arm « mali_kbase »
++(/dev/mali0) de version compatible. Le pilote libre « panthor » du noyau 7.x
++générique n'est PAS compatible avec cette bibliothèque : sans mali_kbase, le
++service graphics-switch laisse la pile Mesa active.
++
++Sélection de la pile graphique
++------------------------------
++graphics-switch.service (au démarrage, avant GDM) décide :
++  1. pas de /dev/mali0                -> Mesa
++  2. écran branché sur le DPU CIX      -> pilote CIX
++  3. GPU discret NVIDIA/AMD présent    -> Mesa / pilote du GPU discret
++  4. sinon                             -> pilote CIX (rendu hors écran)
++Forcer un mode : /etc/default/cix-graphics (CIX_GRAPHICS_MODE=cix|mesa).
++État courant   : graphics-switch.sh status
++
++Fichiers gérés dynamiquement (non suivis par dpkg)
++--------------------------------------------------
++  /etc/ld.so.conf.d/00-cixgpu-pro.conf
++  /etc/ld.so.conf.d/01-cixgpu-compat.conf  (si cix-libglvnd est installé)
++  /etc/vulkan/icd.d/mali.json                               -> /usr/share/cix/gpu/...
++  /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json -> idem
++  /etc/glvnd/egl_vendor.d/40_cix.json                       -> idem
++
++Accès aux tas DMA-BUF
++---------------------
++/dev/dma_heap/* : groupe « video » (0660) + ACL de session locale (uaccess).
++Pour un service système ou un accès SSH : sudo usermod -aG video <compte>
+diff --git a/packaging/debian/cix-gpu-umd/control b/packaging/debian/cix-gpu-umd/control
+new file mode 100644
+index 0000000..7c4df99
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/control
+@@ -0,0 +1,15 @@
++Package: cix-gpu-umd
++Architecture: arm64
++Section: restricted/libs
++Priority: optional
++Depends: @SHLIBS@, kmod, udev
++Recommends: libegl1, libgles2, libvulkan1
++Suggests: cix-gpu-tools
++Description: CIX P1 (CD8180) - pilote espace utilisateur Mali-G720 (r54)
++ Bibliothèques propriétaires Arm Mali pour le GPU Immortalis-G720 du SoC
++ CIX P1 : OpenGL ES/EGL (via glvnd), Vulkan 1.4 (ICD + couche WSI),
++ OpenCL et libgbm, ainsi que le firmware CSF du GPU.
++ .
++ Le service graphics-switch choisit au démarrage entre ce pilote et la pile
++ Mesa de la distribution. Nécessite le pilote noyau mali_kbase (/dev/mali0)
++ de version compatible r54 ; en son absence, Mesa reste utilisé.
+diff --git a/packaging/debian/cix-gpu-umd/graphics-switch.sh.8 b/packaging/debian/cix-gpu-umd/graphics-switch.sh.8
+new file mode 100644
+index 0000000..c16bafa
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/graphics-switch.sh.8
+@@ -0,0 +1,49 @@
++.TH GRAPHICS-SWITCH.SH 8 "2026" "cix-gpu-umd" "Administration système"
++.SH NOM
++graphics-switch.sh \- sélection de la pile graphique CIX Mali / Mesa
++.SH SYNOPSIS
++.B graphics-switch.sh
++.RB [ auto | cix | mesa | status | remove ]
++.SH DESCRIPTION
++Exécuté au démarrage par
++.BR graphics-switch.service ,
++avant le gestionnaire d'affichage. En mode
++.BR auto ,
++le pilote propriétaire Mali est activé si le pilote noyau
++.B mali_kbase
++expose
++.I /dev/mali0
++et qu'un écran est branché sur le DPU CIX, ou en l'absence de GPU discret ;
++sinon la pile Mesa de la distribution est conservée.
++.PP
++Activer le pilote CIX consiste à créer
++.IR /etc/ld.so.conf.d/00-cixgpu-pro.conf
++et les liens des manifestes Vulkan (ICD, couche WSI) et EGL (glvnd) vers
++.IR /usr/share/cix/gpu ,
++puis à relancer
++.BR ldconfig (8)
++uniquement si quelque chose a changé.
++.SH OPTIONS
++.TP
++.B auto
++détection automatique (défaut), surchargeable par CIX_GRAPHICS_MODE.
++.TP
++.BR cix ", " mesa
++force la pile indiquée.
++.TP
++.B status
++affiche l'état sans rien modifier.
++.TP
++.B remove
++supprime toutes les entrées gérées (utilisé à la désinstallation).
++.SH FICHIERS
++.TP
++.I /etc/default/cix-graphics
++CIX_GRAPHICS_MODE, CIX_GPU_WAIT_SECS, CIX_MANAGE_GDM.
++.TP
++.I /run/cix-graphics/state
++mode retenu et raison, pour le démarrage courant.
++.SH VOIR AUSSI
++.BR systemctl (1),
++.BR ldconfig (8),
++.I /usr/share/doc/cix-gpu-umd/README.Debian
+diff --git a/packaging/debian/cix-gpu-umd/lintian-overrides b/packaging/debian/cix-gpu-umd/lintian-overrides
+new file mode 100644
+index 0000000..3d8ae37
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/lintian-overrides
+@@ -0,0 +1,17 @@
++# Arborescence imposée par l'amont : la pile /opt/cixgpu-pro est sélectionnée
++# dynamiquement par graphics-switch.sh (ld.so.conf) et partagée avec
++# cix-libglvnd / cix-mesa (préfixe /opt/cixgpu-compat).
++dir-or-file-in-opt *
++# Binaires précompilés par Arm/CIX : non modifiés (ni strip, ni recompilation).
++unstripped-binary-or-object *
++# Nom historique du script, référencé par l'unité systemd et la documentation.
++script-with-language-extension [usr/bin/graphics-switch.sh]
++# Suppression des conffiles des paquets CIX d'origine sans debhelper.
++maintainer-script-should-not-use-dpkg-maintscript-helper *
++# ldconfig explicite après retrait des entrées /etc/ld.so.conf.d gérées par
++# graphics-switch.sh (bibliothèques hors chemins standard).
++maintscript-calls-ldconfig [postrm]
++package-has-unnecessary-activation-of-ldconfig-trigger
++appstream-metadata-missing-modalias-provide *
++# Fichier copyright fourni tel quel par CIX (CLUF Arm Mali + MIT).
++copyright-without-copyright-notice
+diff --git a/packaging/debian/cix-gpu-umd/maintscript-conffiles b/packaging/debian/cix-gpu-umd/maintscript-conffiles
+new file mode 100644
+index 0000000..2d9bfec
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/maintscript-conffiles
+@@ -0,0 +1,13 @@
++# Conffiles livrés sous /etc par les paquets CIX d'origine et désormais
++# remplacés (unités sous /usr/lib/systemd/system, entrées /etc gérées par
++# graphics-switch.sh). Utilisé par preinst/postinst/postrm via
++# dpkg-maintscript-helper rm_conffile : supprimés seulement s'ils n'ont pas
++# été modifiés par l'administrateur (sinon conservés en .dpkg-bak).
++/etc/systemd/system/graphics-switch.service
++/etc/systemd/system/load-gpu-modules.service
++/etc/ld.so.conf.d/00-cixgpu-pro.conf
++/etc/vulkan/icd.d/mali.json
++/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json
++# Binaire de la couche WSI, livré à tort sous /etc par l'amont (marqué
++# conffile s'il a été construit avec debhelper) : désormais sous /opt.
++/etc/vulkan/implicit_layer.d/libVkLayer_window_system_integration.so
+diff --git a/packaging/debian/cix-gpu-umd/postinst b/packaging/debian/cix-gpu-umd/postinst
+new file mode 100644
+index 0000000..19fb39e
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/postinst
+@@ -0,0 +1,54 @@
++#!/bin/sh
++# postinst — cix-gpu-umd
++#  1. retire les conffiles obsolètes des paquets CIX d'origine ;
++#  2. active graphics-switch.service (logique équivalente à debhelper) ;
++#  3. applique immédiatement la sélection graphique (sans redémarrage)
++#     uniquement sur un système démarré avec systemd (pas dans un chroot de
++#     construction d'image, où la détection matérielle serait celle de l'hôte) ;
++#  4. recharge les règles udev pour les tas DMA-BUF.
++set -e
++
++UNIT=graphics-switch.service
++
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-gpu-umd -- "$@"
++done
++
++if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || \
++   [ "$1" = "abort-deconfigure" ] || [ "$1" = "abort-remove" ]; then
++
++    # Lien « wants » orphelin laissé par l'ancienne unité sous /etc.
++    w=/etc/systemd/system/multi-user.target.wants/$UNIT
++    if [ -L "$w" ] && [ ! -e "$w" ]; then
++        rm -f "$w"
++    fi
++
++    if command -v deb-systemd-helper >/dev/null 2>&1; then
++        deb-systemd-helper unmask "$UNIT" >/dev/null || true
++        # was-enabled vaut « vrai » à la première installation : le service
++        # est alors activé ; lors d'une mise à jour, un service désactivé par
++        # l'administrateur reste désactivé (comportement debhelper).
++        if deb-systemd-helper --quiet was-enabled "$UNIT"; then
++            deb-systemd-helper enable "$UNIT" >/dev/null || true
++        else
++            deb-systemd-helper update-state "$UNIT" >/dev/null || true
++        fi
++    fi
++
++    if [ -d /run/systemd/system ]; then
++        systemctl --system daemon-reload >/dev/null || true
++        # Exécution immédiate : échec non bloquant pour dpkg.
++        graphics-switch.sh auto || \
++            echo "cix-gpu-umd: graphics-switch.sh a échoué (voir journalctl -u $UNIT)" >&2
++        if command -v udevadm >/dev/null 2>&1; then
++            udevadm control --reload-rules || true
++            udevadm trigger --subsystem-match=dma_heap --action=change || true
++        fi
++    fi
++
++    if [ ! -c /dev/mali0 ] && [ -d /run/systemd/system ]; then
++        echo "cix-gpu-umd: /dev/mali0 absent : le pilote noyau mali_kbase (r54) est requis" >&2
++        echo "cix-gpu-umd: pour activer le GPU propriétaire ; Mesa reste utilisé en attendant." >&2
++    fi
++fi
++exit 0
+diff --git a/packaging/debian/cix-gpu-umd/postrm b/packaging/debian/cix-gpu-umd/postrm
+new file mode 100644
+index 0000000..b613d7f
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/postrm
+@@ -0,0 +1,29 @@
++#!/bin/sh
++# postrm — cix-gpu-umd
++set -e
++
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-gpu-umd -- "$@"
++done
++
++case "$1" in
++    remove|purge)
++        # Filet de sécurité si prerm n'a pas pu s'exécuter.
++        rm -f /etc/ld.so.conf.d/00-cixgpu-pro.conf \
++              /etc/ld.so.conf.d/01-cixgpu-compat.conf \
++              /etc/vulkan/icd.d/mali.json \
++              /etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json \
++              /etc/glvnd/egl_vendor.d/40_cix.json
++        rm -rf /run/cix-graphics
++        ldconfig || true
++        if [ -d /run/systemd/system ]; then
++            systemctl --system daemon-reload >/dev/null || true
++        fi
++        ;;
++esac
++
++if [ "$1" = "purge" ] && command -v deb-systemd-helper >/dev/null 2>&1; then
++    deb-systemd-helper purge graphics-switch.service >/dev/null || true
++    deb-systemd-helper unmask graphics-switch.service >/dev/null || true
++fi
++exit 0
+diff --git a/packaging/debian/cix-gpu-umd/preinst b/packaging/debian/cix-gpu-umd/preinst
+new file mode 100644
+index 0000000..eaedf9c
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/preinst
+@@ -0,0 +1,7 @@
++#!/bin/sh
++# preinst — cix-gpu-umd
++set -e
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-gpu-umd -- "$@"
++done
++exit 0
+diff --git a/packaging/debian/cix-gpu-umd/prerm b/packaging/debian/cix-gpu-umd/prerm
+new file mode 100644
+index 0000000..d34d2e7
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/prerm
+@@ -0,0 +1,14 @@
++#!/bin/sh
++# prerm — cix-gpu-umd : restaure la pile Mesa avant suppression des fichiers,
++# sinon ld.so.conf et les manifestes Vulkan/EGL pointeraient vers des
++# bibliothèques disparues (session graphique cassée au prochain démarrage).
++set -e
++if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
++    if command -v graphics-switch.sh >/dev/null 2>&1; then
++        graphics-switch.sh remove || true
++    fi
++    if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
++        deb-systemd-invoke stop graphics-switch.service >/dev/null || true
++    fi
++fi
++exit 0
+diff --git a/packaging/debian/cix-gpu-umd/triggers b/packaging/debian/cix-gpu-umd/triggers
+new file mode 100644
+index 0000000..ef353f6
+--- /dev/null
++++ b/packaging/debian/cix-gpu-umd/triggers
+@@ -0,0 +1,2 @@
++activate-noawait update-initramfs
++activate-noawait ldconfig
+diff --git a/packaging/debian/cix-isp-umd/README.Debian b/packaging/debian/cix-isp-umd/README.Debian
+new file mode 100644
+index 0000000..c8a1157
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/README.Debian
+@@ -0,0 +1,16 @@
++cix-isp-umd pour Ubuntu 26.04 (CIX P1 / CD8180)
++================================================
++
++* isp_app requiert libdrm_cix.so.1 (paquet CIX distinct, absent de ce dépôt).
++  Le service isp-daemon n'est activé à l'installation que si elle est
++  présente. Ensuite : sudo systemctl enable --now isp-daemon.service
++
++* Scripts de mise au point (/usr/share/cix/bin) :
++  - 1cam_power{up,down}.sh, lt7911_power{up,down}.sh : alimentation des
++    capteurs par GPIO sysfs. La base du contrôleur est détectée (64 sur le
++    noyau CIX 6.6, numérotation dynamique à partir de 512 sur 6.x/7.x) ;
++    l'imposer si besoin : sudo CIX_ISP_GPIO_BASE=<n> ./1cam_powerup.sh
++    (liste : cat /sys/class/gpio/gpiochip*/{base,label,ngpio})
++  - csi_*.sh, multi_*.sh, clk_reset.sh : écriture directe de registres via
++    « busybox devmem » (root ; paquet busybox-static). Peut être refusé par
++    CONFIG_STRICT_DEVMEM.
+diff --git a/packaging/debian/cix-isp-umd/control b/packaging/debian/cix-isp-umd/control
+new file mode 100644
+index 0000000..b343d84
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/control
+@@ -0,0 +1,13 @@
++Package: cix-isp-umd
++Architecture: arm64
++Section: restricted/video
++Priority: optional
++Depends: @SHLIBS@
++Recommends: busybox-static | busybox
++Description: CIX P1 (CD8180) - démon et outils ISP caméra
++ Démon isp_app, fichiers de calibration et de réglage des capteurs (IMX219,
++ IMX415, OV5647, OV08D10, OV13850/55/58), configurations de test et scripts
++ de mise au point (alimentation des capteurs, programmation CSI).
++ .
++ isp_app requiert libdrm_cix.so.1 (paquet CIX séparé) : le service n'est
++ activé à l'installation que si cette bibliothèque est présente.
+diff --git a/packaging/debian/cix-isp-umd/lintian-overrides b/packaging/debian/cix-isp-umd/lintian-overrides
+new file mode 100644
+index 0000000..43aecbc
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/lintian-overrides
+@@ -0,0 +1,10 @@
++# Disposition amont : isp_app et ses fichiers de réglage dans /usr/share/cix/bin
++# (WorkingDirectory du démon, chemins relatifs des configurations).
++arch-dependent-file-in-usr-share *
++# Binaires précompilés par CIX : non modifiés (hors retrait du RPATH).
++unstripped-binary-or-object *
++hardening-no-pie *
++embedded-library *
++# Lecture du cache (ldconfig -p) pour détecter libdrm_cix.so.1.
++maintscript-calls-ldconfig [postinst]
++maintainer-script-should-not-use-dpkg-maintscript-helper *
+diff --git a/packaging/debian/cix-isp-umd/maintscript-conffiles b/packaging/debian/cix-isp-umd/maintscript-conffiles
+new file mode 100644
+index 0000000..3b99a76
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/maintscript-conffiles
+@@ -0,0 +1 @@
++/etc/systemd/system/isp-daemon.service
+diff --git a/packaging/debian/cix-isp-umd/postinst b/packaging/debian/cix-isp-umd/postinst
+new file mode 100644
+index 0000000..8f4c43c
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/postinst
+@@ -0,0 +1,44 @@
++#!/bin/sh
++# postinst — cix-isp-umd
++# Le démon n'est activé que si libdrm_cix.so.1 (paquet CIX séparé) est
++# résoluble : sinon isp_app échoue au chargement et le service boucle en
++# redémarrage. L'administrateur peut l'activer ensuite :
++#   sudo systemctl enable --now isp-daemon.service
++set -e
++
++UNIT=isp-daemon.service
++
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-isp-umd -- "$@"
++done
++
++have_libdrm_cix() {
++    [ -e /usr/share/cix/lib/libdrm_cix.so.1 ] && return 0
++    ldconfig -p 2>/dev/null | grep -q 'libdrm_cix\.so\.1 '
++}
++
++if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ]; then
++    w=/etc/systemd/system/multi-user.target.wants/$UNIT
++    if [ -L "$w" ] && [ ! -e "$w" ]; then
++        rm -f "$w"
++    fi
++    if [ -d /run/systemd/system ]; then
++        systemctl --system daemon-reload >/dev/null || true
++    fi
++    if have_libdrm_cix; then
++        if command -v deb-systemd-helper >/dev/null 2>&1; then
++            deb-systemd-helper unmask "$UNIT" >/dev/null || true
++            deb-systemd-helper enable "$UNIT" >/dev/null || true
++        fi
++        if [ -d /run/systemd/system ] && command -v deb-systemd-invoke >/dev/null 2>&1; then
++            deb-systemd-invoke restart "$UNIT" >/dev/null || true
++        fi
++    else
++        echo "cix-isp-umd: libdrm_cix.so.1 introuvable : $UNIT n'est pas activé." >&2
++        echo "cix-isp-umd: installer le paquet CIX libdrm puis : systemctl enable --now $UNIT" >&2
++        if command -v deb-systemd-helper >/dev/null 2>&1; then
++            deb-systemd-helper update-state "$UNIT" >/dev/null || true
++        fi
++    fi
++fi
++exit 0
+diff --git a/packaging/debian/cix-isp-umd/postrm b/packaging/debian/cix-isp-umd/postrm
+new file mode 100644
+index 0000000..95a4639
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/postrm
+@@ -0,0 +1,14 @@
++#!/bin/sh
++# postrm — cix-isp-umd
++set -e
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-isp-umd -- "$@"
++done
++if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
++    systemctl --system daemon-reload >/dev/null || true
++fi
++if [ "$1" = "purge" ] && command -v deb-systemd-helper >/dev/null 2>&1; then
++    deb-systemd-helper purge isp-daemon.service >/dev/null || true
++    deb-systemd-helper unmask isp-daemon.service >/dev/null || true
++fi
++exit 0
+diff --git a/packaging/debian/cix-isp-umd/preinst b/packaging/debian/cix-isp-umd/preinst
+new file mode 100644
+index 0000000..4ed1bea
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/preinst
+@@ -0,0 +1,7 @@
++#!/bin/sh
++# preinst — cix-isp-umd
++set -e
++for f in @CONFFILES@; do
++    dpkg-maintscript-helper rm_conffile "$f" "@VERSION@~" cix-isp-umd -- "$@"
++done
++exit 0
+diff --git a/packaging/debian/cix-isp-umd/prerm b/packaging/debian/cix-isp-umd/prerm
+new file mode 100644
+index 0000000..3752b61
+--- /dev/null
++++ b/packaging/debian/cix-isp-umd/prerm
+@@ -0,0 +1,8 @@
++#!/bin/sh
++# prerm — cix-isp-umd
++set -e
++if [ "$1" = "remove" ] && [ -d /run/systemd/system ] && \
++   command -v deb-systemd-invoke >/dev/null 2>&1; then
++    deb-systemd-invoke stop isp-daemon.service >/dev/null || true
++fi
++exit 0
+diff --git a/packaging/debian/cix-module-firmware/README.Debian b/packaging/debian/cix-module-firmware/README.Debian
+new file mode 100644
+index 0000000..bc6ffc4
+--- /dev/null
++++ b/packaging/debian/cix-module-firmware/README.Debian
+@@ -0,0 +1,17 @@
++cix-module-firmware
++===================
++
++Installé par défaut :
++  /usr/lib/firmware/sfh_fw*.bin            concentrateur de capteurs CIX
++  /usr/share/cix/firmware/lt7911/*.hex     images du pont Lontium LT7911
++                                           (à flasher, non chargées par le noyau)
++
++Non installé par défaut (option de construction --with-legacy-module-fw) :
++  firmwares Bluetooth (rtl8852bu, QCA hpbtfw21), Wi-Fi QCA « fc6xe » et la
++  copie complète des firmwares amdgpu. Le noyau charge un fichier non
++  compressé AVANT la version .zst de linux-firmware : installer ces copies
++  anciennes masquerait silencieusement les firmwares à jour attendus par les
++  pilotes du noyau 7.x (btrtl, btqca, ath11k/ath12k, amdgpu).
++
++Le firmware GPU de cix_module_fw/gpu_fw (différent et plus ancien) n'est
++jamais installé : celui de cix-gpu-umd correspond à la libmali r54.
+diff --git a/packaging/debian/cix-module-firmware/control b/packaging/debian/cix-module-firmware/control
+new file mode 100644
+index 0000000..e01e5bb
+--- /dev/null
++++ b/packaging/debian/cix-module-firmware/control
+@@ -0,0 +1,11 @@
++Package: cix-module-firmware
++Architecture: all
++Section: restricted/kernel
++Priority: optional
++Description: CIX P1 (CD8180) - firmwares des modules périphériques
++ Firmwares du concentrateur de capteurs (SFH) et images du pont LT7911
++ (DP/Type-C vers MIPI CSI, à flasher avec l'outil Lontium).
++ .
++ Les firmwares Bluetooth/Wi-Fi/AMDGPU du dépôt amont ne sont inclus qu'avec
++ l'option --with-legacy-module-fw : ils masqueraient les versions plus
++ récentes fournies par linux-firmware pour les pilotes du noyau 7.x.
+diff --git a/packaging/debian/cix-module-firmware/lintian-overrides b/packaging/debian/cix-module-firmware/lintian-overrides
+new file mode 100644
+index 0000000..0440e54
+--- /dev/null
++++ b/packaging/debian/cix-module-firmware/lintian-overrides
+@@ -0,0 +1,5 @@
++# Firmwares ELF des coprocesseurs Cortex-M du concentrateur de capteurs :
++# exécutés par le coprocesseur, indépendants de l'architecture hôte.
++arch-independent-package-contains-binary-or-object *
++statically-linked-binary *
++unstripped-binary-or-object *
+diff --git a/packaging/debian/cix-module-firmware/triggers b/packaging/debian/cix-module-firmware/triggers
+new file mode 100644
+index 0000000..407c7e3
+--- /dev/null
++++ b/packaging/debian/cix-module-firmware/triggers
+@@ -0,0 +1 @@
++activate-noawait update-initramfs
+diff --git a/packaging/debian/cix-noe-umd/README.Debian b/packaging/debian/cix-noe-umd/README.Debian
+new file mode 100644
+index 0000000..ccb4a0c
+--- /dev/null
++++ b/packaging/debian/cix-noe-umd/README.Debian
+@@ -0,0 +1,17 @@
++cix-noe-umd pour Ubuntu 26.04
++=============================
++
++* libnoe.so 3.1.0 (SONAME « libnoe.so ») est installée dans
++  /usr/lib/aarch64-linux-gnu ; des liens de compatibilité sont conservés dans
++  /usr/share/cix/lib (emplacement amont).
++* pkg-config : pkg-config --cflags --libs cix-noe-umd
++* 14 fonctions déclarées dans cix_noe_standard_api.h ne sont pas exportées
++  par la bibliothèque : leur appel provoque désormais une erreur de
++  compilation explicite (désactivable avec -DNOE_ALLOW_UNIMPLEMENTED_API).
++* libnoe.a n'est pas installée : l'archive amont est incomplète (symboles
++  noe::SerializationHandler manquants) et ne peut pas être liée.
++* Roue Python /usr/share/cix/pypi/libnoe-3.1.2-*.whl : extensions compilées
++  pour CPython 3.10 à 3.13 seulement. Ubuntu 26.04 fournit Python 3.14 :
++  utiliser un environnement Python 3.13 (ex. « uv venv -p 3.13 ») puis
++  « pip install /usr/share/cix/pypi/libnoe-3.1.2-*.whl ».
++* libnoe charge libaipudrv.so (pilote NPU, paquet séparé) par dlopen.
+diff --git a/packaging/debian/cix-noe-umd/control b/packaging/debian/cix-noe-umd/control
+new file mode 100644
+index 0000000..d15d86c
+--- /dev/null
++++ b/packaging/debian/cix-noe-umd/control
+@@ -0,0 +1,11 @@
++Package: cix-noe-umd
++Architecture: arm64
++Section: restricted/libs
++Priority: optional
++Depends: @SHLIBS@
++Description: CIX P1 (CD8180) - pilote espace utilisateur NPU (API NOE)
++ Bibliothèque libnoe (API « NOE standard ») pour le NPU Zhouyi du CIX P1,
++ en-têtes C/C++, fichier pkg-config et roue Python libnoe (CPython 3.10 à
++ 3.13 uniquement : non importable avec le Python 3.14 d'Ubuntu 26.04).
++ .
++ libnoe charge dynamiquement libaipudrv.so, fournie avec le pilote noyau NPU.
+diff --git a/packaging/debian/cix-noe-umd/lintian-overrides b/packaging/debian/cix-noe-umd/lintian-overrides
+new file mode 100644
+index 0000000..8aa0a75
+--- /dev/null
++++ b/packaging/debian/cix-noe-umd/lintian-overrides
+@@ -0,0 +1,7 @@
++# Bibliothèque précompilée ; SONAME amont « libnoe.so » (non versionné).
++unstripped-binary-or-object *
++package-name-doesnt-match-sonames *
++# Conséquences du SONAME amont non versionné « libnoe.so » : le lien
++# libnoe.so est nécessaire à l'exécution, il appartient donc à ce paquet.
++shared-library-lacks-version *
++link-to-shared-library-in-wrong-package *
+diff --git a/packaging/debian/cix-noe-umd/triggers b/packaging/debian/cix-noe-umd/triggers
+new file mode 100644
+index 0000000..dd86603
+--- /dev/null
++++ b/packaging/debian/cix-noe-umd/triggers
+@@ -0,0 +1 @@
++activate-noawait ldconfig
+diff --git a/packaging/debian/cix-proprietary/control b/packaging/debian/cix-proprietary/control
+new file mode 100644
+index 0000000..e6ca63f
+--- /dev/null
++++ b/packaging/debian/cix-proprietary/control
+@@ -0,0 +1,10 @@
++Package: cix-proprietary
++Architecture: arm64
++Section: restricted/metapackages
++Priority: optional
++Depends: cix-gpu-umd (= @VERSION@), cix-vpu-umd (= @VERSION@), cix-audio-dsp (= @VERSION@), cix-noe-umd (= @VERSION@), cix-isp-umd (= @VERSION@), cix-module-firmware (= @VERSION@)
++Suggests: cix-gpu-tools (= @VERSION@)
++Description: CIX P1 (CD8180) - ensemble des composants propriétaires
++ Méta-paquet installant les pilotes espace utilisateur GPU, VPU, NPU, ISP,
++ DSP audio et les firmwares des cartes à SoC CIX P1 (Orange Pi 6 Plus,
++ Radxa Orion O6/O6N...) sous Ubuntu 26.04 arm64.
+diff --git a/packaging/debian/cix-vpu-umd/control b/packaging/debian/cix-vpu-umd/control
+new file mode 100644
+index 0000000..2ca72a5
+--- /dev/null
++++ b/packaging/debian/cix-vpu-umd/control
+@@ -0,0 +1,8 @@
++Package: cix-vpu-umd
++Architecture: all
++Section: restricted/kernel
++Priority: optional
++Description: CIX P1 (CD8180) - firmwares du VPU Linlon (MVE v8)
++ Firmwares de décodage (AV1, HEVC, H.264, VP9, VP8, AVS/AVS2, MPEG-2/4,
++ VC-1, JPEG) et d'encodage (HEVC, H.264, VP8, VP9, JPEG) chargés par le
++ pilote noyau du VPU Arm Linlon.
+diff --git a/packaging/debian/cix-vpu-umd/triggers b/packaging/debian/cix-vpu-umd/triggers
+new file mode 100644
+index 0000000..407c7e3
+--- /dev/null
++++ b/packaging/debian/cix-vpu-umd/triggers
+@@ -0,0 +1 @@
++activate-noawait update-initramfs
+diff --git a/packaging/files/cix-gpu-umd/etc/default/cix-graphics b/packaging/files/cix-gpu-umd/etc/default/cix-graphics
+new file mode 100644
+index 0000000..593adc2
+--- /dev/null
++++ b/packaging/files/cix-gpu-umd/etc/default/cix-graphics
+@@ -0,0 +1,18 @@
++# Configuration de graphics-switch.service (paquet cix-gpu-umd).
++# Prise en compte au prochain démarrage ou par :
++#   sudo /usr/bin/graphics-switch.sh auto
++#
++# Mode de sélection de la pile graphique :
++#   auto : détection (pilote mali_kbase, écran sur le DPU CIX, GPU discret)
++#   cix  : toujours le pilote propriétaire Mali
++#   mesa : toujours Mesa / GPU discret (pilote CIX désactivé)
++CIX_GRAPHICS_MODE=auto
++
++# Attente maximale (secondes) de /dev/mali0 quand le module mali_kbase est
++# installé mais pas encore chargé au démarrage.
++CIX_GPU_WAIT_SECS=5
++
++# yes : le script ajuste GDM (Wayland ; Xorg seulement si une session GNOME
++# Xorg existe, ce qui n'est plus le cas avec GNOME 50 / Ubuntu 26.04).
++# no  : ne jamais toucher à la configuration de GDM.
++CIX_MANAGE_GDM=yes
+diff --git a/packaging/lib/elfinfo.py b/packaging/lib/elfinfo.py
+new file mode 100755
+index 0000000..4308e96
+--- /dev/null
++++ b/packaging/lib/elfinfo.py
+@@ -0,0 +1,185 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++elfinfo.py — analyse ELF pour l'empaquetage des binaires propriétaires CIX.
++
++Pourquoi un outil maison plutôt que dpkg-shlibdeps ?
++  * Les paquets sont construits sans arborescence debian/ ni sysroot arm64 :
++    dpkg-shlibdeps exige les fichiers .shlibs/.symbols des bibliothèques
++    système de l'architecture cible, absents sur un hôte x86_64.
++  * Les binaires sont fournis précompilés : seules leurs dépendances
++    déclarées (DT_NEEDED) et les versions de symboles requises
++    (GLIBC_x.y, GLIBCXX_3.4.z) importent.
++
++Sous-commandes :
++  perms  <racine>         normalise les permissions (0755 exécutables/scripts,
++                          0644 bibliothèques, firmwares et données)
++  scan   <racine>         JSON : sonames fournis, NEEDED, versions glibc/libstdc++,
++                          binaires d'une architecture inattendue
++Aucune dépendance hors bibliothèque standard Python (>= 3.8) et readelf
++(binutils) pour la lecture des sections de version.
++"""
++import json
++import os
++import re
++import stat
++import struct
++import subprocess
++import sys
++
++EM_AARCH64 = 183
++PT_INTERP = 3
++
++# Extensions de fichiers de données (jamais exécutables)
++DATA_EXT = {
++    ".bin", ".fwb", ".hex", ".json", ".txt", ".cal", ".tun", ".img", ".bmp",
++    ".afrc", ".cl", ".h", ".pc", ".whl", ".ini", ".msc", ".elf", ".nvm",
++    ".tlv", ".a", ".ko", ".so", ".md", ".rules", ".service", ".conf",
++}
++
++
++def elf_header(path):
++    """Retourne (classe, machine, type, a_interp) ou None si non-ELF."""
++    try:
++        with open(path, "rb") as f:
++            ident = f.read(16)
++            if len(ident) < 16 or ident[:4] != b"\x7fELF":
++                return None
++            ei_class, ei_data = ident[4], ident[5]
++            endian = "<" if ei_data == 1 else ">"
++            if ei_class == 2:  # ELF64
++                hdr = f.read(48)
++                e_type, e_machine = struct.unpack(endian + "HH", hdr[0:4])
++                e_phoff = struct.unpack(endian + "Q", hdr[16:24])[0]
++                e_phentsize, e_phnum = struct.unpack(endian + "HH", hdr[38:42])
++                ph_fmt = endian + "I"
++            elif ei_class == 1:  # ELF32 (firmware DSP Tensilica, etc.)
++                hdr = f.read(36)
++                e_type, e_machine = struct.unpack(endian + "HH", hdr[0:4])
++                e_phoff = struct.unpack(endian + "I", hdr[12:16])[0]
++                e_phentsize, e_phnum = struct.unpack(endian + "HH", hdr[26:30])
++                ph_fmt = endian + "I"
++            else:
++                return None
++            has_interp = False
++            # Bornes défensives : un en-tête corrompu ne doit pas faire planter
++            # la construction (e_phnum plafonné, lecture hors fichier ignorée).
++            for i in range(min(e_phnum, 512)):
++                f.seek(e_phoff + i * e_phentsize)
++                raw = f.read(4)
++                if len(raw) < 4:
++                    break
++                if struct.unpack(ph_fmt, raw)[0] == PT_INTERP:
++                    has_interp = True
++                    break
++            return ei_class, e_machine, e_type, has_interp
++    except OSError:
++        return None
++
++
++def is_script(path):
++    try:
++        with open(path, "rb") as f:
++            return f.read(2) == b"#!"
++    except OSError:
++        return False
++
++
++def wanted_mode(path):
++    """Mode attendu par la Debian Policy pour un fichier régulier."""
++    name = os.path.basename(path).lower()
++    info = elf_header(path)
++    if info is not None:
++        _cls, machine, e_type, has_interp = info
++        # Exécutable (ET_EXEC, ou PIE = ET_DYN avec interpréteur) de la cible.
++        if machine == EM_AARCH64 and (e_type == 2 or (e_type == 3 and has_interp)):
++            return 0o755
++        return 0o644  # bibliothèques, modules .ko, ELF DSP/firmware
++    if is_script(path):
++        return 0o755
++    ext = os.path.splitext(name)[1]
++    if ext in DATA_EXT or name.startswith("config_") or "fw" in name:
++        return 0o644
++    return 0o644
++
++
++def cmd_perms(root):
++    changed = 0
++    for dp, dn, fn in os.walk(root):
++        if os.path.basename(dp) == "DEBIAN":
++            continue
++        for d in dn:
++            p = os.path.join(dp, d)
++            if not os.path.islink(p):
++                os.chmod(p, 0o755)
++        for f in fn:
++            p = os.path.join(dp, f)
++            if os.path.islink(p):
++                continue
++            mode = wanted_mode(p)
++            if stat.S_IMODE(os.lstat(p).st_mode) != mode:
++                os.chmod(p, mode)
++                changed += 1
++    print(f"permissions corrigées : {changed}")
++
++
++def vtuple(v):
++    return tuple(int(x) for x in v.split("."))
++
++
++def readelf(args, path):
++    r = subprocess.run(["readelf"] + args + [path], capture_output=True,
++                       text=True, errors="replace")
++    return r.stdout
++
++
++def cmd_scan(root):
++    res = {"provides": [], "needed": [], "glibc": None, "glibcxx": None,
++           "foreign": [], "files": 0}
++    needed, provides = set(), set()
++    glibc, glibcxx = [], []
++    for dp, dn, fn in os.walk(root):
++        if os.path.basename(dp) == "DEBIAN":
++            continue
++        for f in fn:
++            p = os.path.join(dp, f)
++            if os.path.islink(p):
++                continue
++            info = elf_header(p)
++            if info is None:
++                continue
++            res["files"] += 1
++            cls, machine, e_type, _ = info
++            rel = os.path.relpath(p, root)
++            if machine != EM_AARCH64:
++                res["foreign"].append({"path": rel, "machine": machine})
++                continue
++            if e_type == 1:  # ET_REL (.ko, .o) : pas de dépendances dynamiques
++                continue
++            dyn = readelf(["-dW"], p)
++            needed.update(re.findall(r"\(NEEDED\).*\[(.*?)\]", dyn))
++            provides.update(re.findall(r"\(SONAME\).*\[(.*?)\]", dyn))
++            ver = readelf(["-VW"], p)
++            glibc += re.findall(r"Name: GLIBC_(\d+(?:\.\d+)+)", ver)
++            glibcxx += re.findall(r"Name: GLIBCXX_(\d+(?:\.\d+)+)", ver)
++    res["needed"] = sorted(needed)
++    res["provides"] = sorted(provides)
++    res["glibc"] = max(glibc, key=vtuple) if glibc else None
++    res["glibcxx"] = max(glibcxx, key=vtuple) if glibcxx else None
++    json.dump(res, sys.stdout, indent=1)
++    print()
++
++
++def main(argv):
++    if len(argv) != 3 or argv[1] not in ("perms", "scan"):
++        print(__doc__, file=sys.stderr)
++        return 2
++    if not os.path.isdir(argv[2]):
++        print(f"répertoire introuvable : {argv[2]}", file=sys.stderr)
++        return 1
++    {"perms": cmd_perms, "scan": cmd_scan}[argv[1]](argv[2])
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv))
+diff --git a/packaging/lib/gendeps.py b/packaging/lib/gendeps.py
+new file mode 100755
+index 0000000..0bed4f7
+--- /dev/null
++++ b/packaging/lib/gendeps.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++gendeps.py — calcule le champ Depends de chaque paquet à partir des analyses
++ELF produites par « elfinfo.py scan ».
++
++Usage :
++  gendeps.py <shlibs.map> <version> <scan-dir>
++    <scan-dir> contient un fichier <paquet>.json par paquet.
++Sortie (stdout) : une ligne « <paquet>\t<Depends calculé> » par paquet.
++Les bibliothèques introuvables sont signalées sur stderr (AVERTISSEMENT) ;
++la construction n'échoue pas : le choix d'en faire une dépendance stricte
++est laissé au fichier control du paquet (ex. Recommends).
++
++Règles de version :
++  * libc6 (>= plus haute version GLIBC_x.y requise)
++  * libstdc++6 (>= version de GCC correspondant au plus haut GLIBCXX_3.4.z)
++  * paquet CIX fournissant une bibliothèque : (= version exacte), car les
++    composants propriétaires sont livrés et testés ensemble.
++"""
++import json
++import os
++import sys
++
++# GLIBCXX_3.4.z -> première version de GCC (libstdc++6) qui la fournit.
++GLIBCXX_TO_GCC = {
++    "3.4.21": "5", "3.4.22": "6", "3.4.23": "7", "3.4.24": "8",
++    "3.4.25": "8", "3.4.26": "9", "3.4.27": "9", "3.4.28": "10",
++    "3.4.29": "11", "3.4.30": "12", "3.4.31": "13", "3.4.32": "14",
++    "3.4.33": "15", "3.4.34": "16",
++}
++
++
++def vtuple(v):
++    return tuple(int(x) for x in v.split("."))
++
++
++def load_map(path):
++    m = {}
++    with open(path, encoding="utf-8") as f:
++        for line in f:
++            line = line.split("#", 1)[0].strip()
++            if line:
++                soname, pkg = line.split()
++                m[soname] = pkg
++    return m
++
++
++def main(argv):
++    if len(argv) != 4:
++        print(__doc__, file=sys.stderr)
++        return 2
++    shmap, version, scandir = load_map(argv[1]), argv[2], argv[3]
++    scans = {}
++    for fn in sorted(os.listdir(scandir)):
++        if fn.endswith(".json"):
++            with open(os.path.join(scandir, fn), encoding="utf-8") as f:
++                scans[fn[:-5]] = json.load(f)
++
++    # soname -> paquet CIX qui le fournit (construit dans ce lot)
++    provided = {}
++    for pkg, s in scans.items():
++        for so in s["provides"]:
++            provided.setdefault(so, pkg)
++
++    for pkg, s in scans.items():
++        deps = {}
++        for so in s["needed"]:
++            if so in provided:
++                if provided[so] != pkg:
++                    deps[provided[so]] = f"(= {version})"
++                continue
++            if so in shmap:
++                deps.setdefault(shmap[so], "")
++                continue
++            print(f"AVERTISSEMENT: {pkg}: bibliothèque {so} non résolue "
++                  f"(ni dans shlibs.map, ni fournie par un paquet CIX)",
++                  file=sys.stderr)
++        if "libc6" in deps and s.get("glibc"):
++            deps["libc6"] = f"(>= {s['glibc']})"
++        if "libstdc++6" in deps and s.get("glibcxx"):
++            gcc = GLIBCXX_TO_GCC.get(s["glibcxx"])
++            if gcc is None:
++                # Version inconnue de la table : on prend la plus haute connue
++                # inférieure, prudent sans être bloquant.
++                known = [k for k in GLIBCXX_TO_GCC if vtuple(k) <= vtuple(s["glibcxx"])]
++                gcc = GLIBCXX_TO_GCC[max(known, key=vtuple)] if known else None
++            if gcc:
++                deps["libstdc++6"] = f"(>= {gcc})"
++        if "libgcc-s1" in deps:
++            deps["libgcc-s1"] = "(>= 3.0)"
++        out = ", ".join(f"{p} {c}".strip() for p, c in sorted(deps.items()))
++        print(f"{pkg}\t{out}")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv))
+diff --git a/packaging/lib/shlibs.map b/packaging/lib/shlibs.map
+new file mode 100644
+index 0000000..08335f9
+--- /dev/null
++++ b/packaging/lib/shlibs.map
+@@ -0,0 +1,28 @@
++# soname -> paquet Ubuntu 26.04 (arm64) qui le fournit.
++# Format : <soname> <paquet>
++# Les bibliothèques fournies par un autre paquet CIX construit ici (ex.
++# libmali.so.0) sont résolues automatiquement et n'ont pas à figurer ici.
++# Une bibliothèque absente de cette table et des paquets CIX produit un
++# AVERTISSEMENT de construction (exemple : libdrm_cix.so.1, fournie par un
++# paquet CIX séparé non présent dans ce dépôt).
++libc.so.6               libc6
++libm.so.6               libc6
++libdl.so.2              libc6
++libpthread.so.0         libc6
++librt.so.1              libc6
++ld-linux-aarch64.so.1   libc6
++libstdc++.so.6          libstdc++6
++libgcc_s.so.1           libgcc-s1
++libdrm.so.2             libdrm2
++libudev.so.1            libudev1
++libvulkan.so.1          libvulkan1
++libwayland-client.so.0  libwayland-client0
++libwayland-server.so.0  libwayland-server0
++libwayland-egl.so.1     libwayland-egl1
++libxcb.so.1             libxcb1
++libxcb-dri3.so.0        libxcb-dri3-0
++libxcb-present.so.0     libxcb-present0
++libxcb-sync.so.1        libxcb-sync1
++libxshmfence.so.1       libxshmfence1
++libX11-xcb.so.1         libx11-xcb1
++libX11.so.6             libx11-6
+diff --git a/packaging/lintian-suppress.txt b/packaging/lintian-suppress.txt
+new file mode 100644
+index 0000000..34856fd
+--- /dev/null
++++ b/packaging/lintian-suppress.txt
+@@ -0,0 +1,2 @@
++unknown-section
++initial-upload-closes-no-bugs
+diff --git a/packaging/tests/test-graphics-switch.sh b/packaging/tests/test-graphics-switch.sh
+new file mode 100755
+index 0000000..a05db8e
+--- /dev/null
++++ b/packaging/tests/test-graphics-switch.sh
+@@ -0,0 +1,186 @@
++#!/usr/bin/env bash
++# =============================================================================
++# test-graphics-switch.sh — tests unitaires de graphics-switch.sh sur une
++# racine simulée (CIX_GS_ROOT) : sysfs DRM/PCI, /dev/mali0, GDM factices.
++# Aucun matériel ni privilège particulier requis, sauf mknod (root ou
++# fakeroot) pour simuler /dev/mali0 ; sans ce droit, les cas concernés sont
++# ignorés et signalés.
++# Usage : packaging/tests/test-graphics-switch.sh
++# =============================================================================
++set -uo pipefail
++
++HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++GS=$HERE/../../cix_proprietary-debs/cix-gpu-umd/usr/bin/graphics-switch.sh
++[ -f "$GS" ] || { echo "introuvable : $GS" >&2; exit 1; }
++
++PASS=0; FAIL=0; SKIP=0
++TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
++CAN_MKNOD=1
++
++ok()   { PASS=$((PASS + 1)); printf '  \033[32mOK\033[0m   %s\n' "$1"; }
++ko()   { FAIL=$((FAIL + 1)); printf '  \033[31mÉCHEC\033[0m %s\n' "$1"; }
++skip() { SKIP=$((SKIP + 1)); printf '  \033[33mSAUT\033[0m %s\n' "$1"; }
++check() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
++
++# Construit une racine minimale. Options : mali, dpu, nvidia, amd, xorg
++new_root() {
++    R=$TMP/root.$RANDOM$RANDOM
++    mkdir -p "$R"/{dev,run,etc,usr/libexec,sys/class/drm,sys/bus/pci/devices}
++    mkdir -p "$R/usr/share/cix/gpu/vulkan/icd.d" \
++             "$R/usr/share/cix/gpu/vulkan/implicit_layer.d" \
++             "$R/usr/share/cix/gpu/glvnd/egl_vendor.d"
++    echo '{}' > "$R/usr/share/cix/gpu/vulkan/icd.d/mali.json"
++    echo '{}' > "$R/usr/share/cix/gpu/vulkan/implicit_layer.d/VkLayer_window_system_integration.json"
++    echo '{}' > "$R/usr/share/cix/gpu/glvnd/egl_vendor.d/40_cix.json"
++    # GDM factice : journalise ses arguments
++    cat > "$R/usr/libexec/gdm-runtime-config" <<EOF
++#!/bin/sh
++echo "\$*" >> "$R/gdm.log"
++EOF
++    chmod +x "$R/usr/libexec/gdm-runtime-config"
++    local opt
++    for opt in "$@"; do
++        case "$opt" in
++            mali)
++                if ! mknod "$R/dev/mali0" c 1 3 2>/dev/null; then CAN_MKNOD=0; fi ;;
++            dpu)
++                mkdir -p "$R/sys/class/drm/card0/device" "$R/sys/class/drm/card0-HDMI-A-1"
++                echo "of:NdpuT(null)Ccix,linlon-dp-1.0" > "$R/sys/class/drm/card0/device/modalias"
++                echo connected > "$R/sys/class/drm/card0-HDMI-A-1/status" ;;
++            dpu-off)
++                mkdir -p "$R/sys/class/drm/card0/device" "$R/sys/class/drm/card0-HDMI-A-1"
++                echo "of:NdpuT(null)Ccix,linlon-dp-1.0" > "$R/sys/class/drm/card0/device/modalias"
++                echo disconnected > "$R/sys/class/drm/card0-HDMI-A-1/status" ;;
++            nvidia)
++                mkdir -p "$R/sys/bus/pci/devices/0000:31:00.0"
++                echo 0x030000 > "$R/sys/bus/pci/devices/0000:31:00.0/class"
++                echo 0x10de   > "$R/sys/bus/pci/devices/0000:31:00.0/vendor" ;;
++            amd)
++                mkdir -p "$R/sys/bus/pci/devices/0000:31:00.0"
++                echo 0x030000 > "$R/sys/bus/pci/devices/0000:31:00.0/class"
++                echo 0x1002   > "$R/sys/bus/pci/devices/0000:31:00.0/vendor" ;;
++            nic)  # carte réseau Realtek : ne doit pas compter comme GPU
++                mkdir -p "$R/sys/bus/pci/devices/0000:61:00.0"
++                echo 0x020000 > "$R/sys/bus/pci/devices/0000:61:00.0/class"
++                echo 0x10ec   > "$R/sys/bus/pci/devices/0000:61:00.0/vendor" ;;
++            xorg)
++                mkdir -p "$R/usr/share/xsessions"
++                touch "$R/usr/share/xsessions/ubuntu-xorg.desktop" ;;
++        esac
++    done
++}
++
++run_gs() { CIX_GS_ROOT=$R sh "$GS" "$@" >"$R/out.log" 2>&1; }
++mode_is() { grep -qx "mode=$1" "$R/run/cix-graphics/state"; }
++cix_active() {
++    [ -f "$R/etc/ld.so.conf.d/00-cixgpu-pro.conf" ] &&
++    [ -L "$R/etc/vulkan/icd.d/mali.json" ] &&
++    [ -L "$R/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json" ] &&
++    [ -L "$R/etc/glvnd/egl_vendor.d/40_cix.json" ]
++}
++cix_inactive() {
++    [ ! -e "$R/etc/ld.so.conf.d/00-cixgpu-pro.conf" ] &&
++    [ ! -e "$R/etc/vulkan/icd.d/mali.json" ] &&
++    [ ! -e "$R/etc/glvnd/egl_vendor.d/40_cix.json" ]
++}
++
++echo "== Syntaxe"
++check "sh -n (dash/POSIX)" "sh -n '$GS'"
++if command -v shellcheck >/dev/null; then
++    check "shellcheck -s sh" "shellcheck -s sh '$GS'"
++fi
++
++echo "== Sans pilote noyau (pas de /dev/mali0)"
++new_root dpu
++run_gs auto
++check "mode mesa" "mode_is mesa"
++check "aucune entrée CIX" "cix_inactive"
++check "raison indiquée" "grep -q 'mali_kbase' '$R/run/cix-graphics/state'"
++
++new_root mali dpu
++if [ "$CAN_MKNOD" -eq 0 ]; then
++    skip "cas nécessitant /dev/mali0 (mknod refusé : lancer en root)"
++else
++    echo "== mali0 + écran sur le DPU"
++    run_gs auto
++    check "mode cix" "mode_is cix"
++    check "ld.so.conf + 3 liens actifs" "cix_active"
++    check "lien ICD -> /usr/share/cix/gpu" "[ \"\$(readlink '$R/etc/vulkan/icd.d/mali.json')\" = '$R/usr/share/cix/gpu/vulkan/icd.d/mali.json' ]"
++    check "pas d'entrée compat sans /opt/cixgpu-compat/lib" "[ ! -e '$R/etc/ld.so.conf.d/01-cixgpu-compat.conf' ]"
++    check "GDM : Wayland activé" "grep -qx 'set daemon WaylandEnable true' '$R/gdm.log'"
++    check "écran détecté journalisé" "grep -q 'card0-HDMI-A-1' '$R/out.log'"
++    check "modification signalée (ldconfig)" "grep -q 'ldconfig' '$R/out.log'"
++    m1=$(stat -c %Y "$R/etc/ld.so.conf.d/00-cixgpu-pro.conf")
++    sleep 1
++    run_gs auto
++    check "idempotent : aucun ldconfig au 2e passage" "! grep -q 'ldconfig' '$R/out.log'"
++    check "idempotent : fichier non réécrit" "[ \"\$(stat -c %Y '$R/etc/ld.so.conf.d/00-cixgpu-pro.conf')\" = '$m1' ]"
++
++    echo "== mali0 + écran débranché + GPU NVIDIA (sans session Xorg : GNOME 50)"
++    new_root mali dpu-off nvidia nic
++    run_gs auto
++    check "mode mesa" "mode_is mesa"
++    check "aucune entrée CIX" "cix_inactive"
++    check "GDM reste en Wayland" "grep -qx 'set daemon WaylandEnable true' '$R/gdm.log' && ! grep -q 'WaylandEnable false' '$R/gdm.log'"
++
++    echo "== mali0 + NVIDIA + session GNOME Xorg disponible"
++    new_root mali nvidia xorg
++    run_gs auto
++    check "GDM passe en Xorg" "grep -qx 'set daemon WaylandEnable false' '$R/gdm.log'"
++
++    echo "== mali0 + GPU AMD"
++    new_root mali amd
++    run_gs auto
++    check "mode mesa" "mode_is mesa"
++
++    echo "== mali0 sans écran ni GPU discret (carte réseau seule)"
++    new_root mali nic
++    run_gs auto
++    check "mode cix (hors écran)" "mode_is cix && cix_active"
++
++    echo "== Bascule cix -> mesa puis remove"
++    run_gs mesa
++    check "mode forcé mesa" "mode_is mesa && cix_inactive"
++    run_gs cix
++    check "mode forcé cix" "cix_active"
++    run_gs remove
++    check "remove : tout supprimé" "cix_inactive"
++
++    echo "== Surcharge /etc/default/cix-graphics"
++    new_root mali dpu
++    mkdir -p "$R/etc/default"
++    printf 'CIX_GRAPHICS_MODE=mesa\nCIX_MANAGE_GDM=no\n' > "$R/etc/default/cix-graphics"
++    run_gs auto
++    check "CIX_GRAPHICS_MODE=mesa respecté" "mode_is mesa"
++    check "CIX_MANAGE_GDM=no : GDM intact" "[ ! -e '$R/gdm.log' ]"
++
++    echo "== Reliquats de l'ancienne version (.disabled, fichier ordinaire)"
++    new_root mali
++    mkdir -p "$R/etc/vulkan/icd.d"
++    echo old > "$R/etc/vulkan/icd.d/mali.json.disabled"
++    echo old > "$R/etc/vulkan/icd.d/mali.json"
++    run_gs auto
++    check ".disabled supprimé" "[ ! -e '$R/etc/vulkan/icd.d/mali.json.disabled' ]"
++    check "fichier ordinaire remplacé par un lien" "[ -L '$R/etc/vulkan/icd.d/mali.json' ]"
++
++    echo "== Robustesse"
++    new_root mali
++    rm -f "$R/usr/libexec/gdm-runtime-config"
++    run_gs auto
++    check "sans GDM : succès" "mode_is cix"
++    new_root mali
++    mkdir -p "$R/etc/default"
++    printf 'CIX_GPU_WAIT_SECS=abc\n' > "$R/etc/default/cix-graphics"
++    run_gs auto
++    check "CIX_GPU_WAIT_SECS invalide toléré" "grep -q 'invalide' '$R/out.log' && mode_is cix"
++fi
++
++new_root
++CIX_GS_ROOT=$R sh "$GS" nimportequoi >/dev/null 2>&1; rc=$?
++check "argument invalide : code 2" "[ $rc -eq 2 ]"
++run_gs status
++check "status sans état préalable" "grep -q 'mode=inconnu' '$R/out.log'"
++
++echo
++echo "Résultat : $PASS réussi(s), $FAIL échec(s), $SKIP ignoré(s)"
++[ "$FAIL" -eq 0 ]
+diff --git a/packaging/tests/test-install-chroot.sh b/packaging/tests/test-install-chroot.sh
+new file mode 100755
+index 0000000..e54eb75
+--- /dev/null
++++ b/packaging/tests/test-install-chroot.sh
+@@ -0,0 +1,131 @@
++#!/usr/bin/env bash
++# =============================================================================
++# test-install-chroot.sh — test d'intégration dpkg dans un chroot Ubuntu :
++#   1. installe des paquets « style CIX d'origine » (1.0.0 : unités et
++#      manifestes sous /etc, outils GPU dans cix-gpu-umd) ;
++#   2. met à jour vers les paquets construits (conffiles obsolètes retirés,
++#      Replaces/Breaks cix-gpu-tools, scripts mainteneur) ;
++#   3. vérifie l'arborescence installée, puis remove et purge.
++#
++# Le chroot peut être d'une autre architecture que les paquets (amd64 pour
++# des paquets arm64) : seuls dpkg et les scripts shell sont exécutés, avec
++# --force-architecture/--force-depends. Sans systemd actif dans le chroot,
++# les scripts empruntent la branche « image en construction ».
++#
++# Usage : sudo packaging/tests/test-install-chroot.sh <chroot> <répertoire-debs>
++#   (créer le chroot : debootstrap --variant=minbase noble <chroot>)
++# =============================================================================
++set -euo pipefail
++
++C=${1:?chroot}; DEBS=${2:?répertoire des .deb}
++[ "$(id -u)" -eq 0 ] || { echo "root requis (chroot)" >&2; exit 1; }
++[ -x "$C/usr/bin/dpkg" ] || { echo "chroot invalide : $C" >&2; exit 1; }
++
++PASS=0; FAIL=0
++ok() { PASS=$((PASS + 1)); printf '  \033[32mOK\033[0m   %s\n' "$1"; }
++ko() { FAIL=$((FAIL + 1)); printf '  \033[31mÉCHEC\033[0m %s\n' "$1"; }
++check() { if eval "$2"; then ok "$1"; else ko "$1"; fi; }
++in_c() { chroot "$C" "$@"; }
++DPKG=(dpkg --force-architecture --force-depends --force-confnew --auto-deconfigure)
++
++W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
++mkdir -p "$C/tmp/debs" "$C/tmp/old"
++cp "$DEBS"/*.deb "$C/tmp/debs/"
++
++# --- Paquets « d'origine » simulés -------------------------------------------
++mk_old() { # $1=paquet ; arborescence dans $W/$1
++    mkdir -p "$W/$1/DEBIAN"
++    cat > "$W/$1/DEBIAN/control" <<EOF
++Package: $1
++Version: 1.0.0
++Architecture: arm64
++Maintainer: CIX <noreply@cixtech.com>
++Description: paquet CIX d'origine simulé
++EOF
++    (cd "$W/$1" && find etc -type f 2>/dev/null | sed 's|^|/|' > DEBIAN/conffiles) || true
++    [ -s "$W/$1/DEBIAN/conffiles" ] || rm -f "$W/$1/DEBIAN/conffiles"
++    dpkg-deb --root-owner-group -b "$W/$1" "$C/tmp/old/$1.deb" >/dev/null
++}
++G=$W/cix-gpu-umd
++mkdir -p "$G/etc/vulkan/icd.d" "$G/etc/vulkan/implicit_layer.d" "$G/etc/ld.so.conf.d" \
++         "$G/etc/systemd/system" "$G/usr/share/cix/bin" "$G/usr/bin" "$G/lib/udev/rules.d"
++echo '{"ICD":{"library_path":"libmali.so"}}' > "$G/etc/vulkan/icd.d/mali.json"
++echo '{}' > "$G/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json"
++echo 'ancien' > "$G/etc/vulkan/implicit_layer.d/libVkLayer_window_system_integration.so"
++echo /opt/cixgpu-pro/lib/aarch64-linux-gnu > "$G/etc/ld.so.conf.d/00-cixgpu-pro.conf"
++printf '[Service]\nExecStart=/usr/bin/graphics-switch.sh\n' > "$G/etc/systemd/system/graphics-switch.service"
++echo 'ancien' > "$G/usr/share/cix/bin/mali_cl_unit"     # passe dans cix-gpu-tools
++echo 'ancien' > "$G/usr/bin/malisc"                     # passe dans cix-gpu-tools
++printf '#!/bin/sh\nexit 0\n' > "$G/usr/bin/graphics-switch.sh"; chmod 755 "$G/usr/bin/graphics-switch.sh"
++echo 'SUBSYSTEM=="dma_heap" MODE="0666"' > "$G/lib/udev/rules.d/99-cma-device.rules"
++mk_old cix-gpu-umd
++I=$W/cix-isp-umd
++mkdir -p "$I/etc/systemd/system" "$I/usr/share/cix/bin"
++printf '[Service]\nExecStart=/usr/share/cix/bin/isp_app -c &\n' > "$I/etc/systemd/system/isp-daemon.service"
++mk_old cix-isp-umd
++
++echo "== Installation des paquets d'origine (1.0.0)"
++in_c "${DPKG[@]}" -i /tmp/old/cix-gpu-umd.deb /tmp/old/cix-isp-umd.deb >/dev/null 2>&1
++check "paquets 1.0.0 installés" "in_c dpkg-query -W -f='\${Status}' cix-gpu-umd | grep -q 'install ok installed'"
++check "conffile d'origine présent" "[ -f '$C/etc/vulkan/icd.d/mali.json' ]"
++
++echo "== Mise à jour vers les paquets construits"
++LOG=$W/upgrade.log
++NEW=()
++for f in "$C"/tmp/debs/*.deb; do NEW+=("/tmp/debs/${f##*/}"); done
++if in_c "${DPKG[@]}" -i "${NEW[@]}" >"$LOG" 2>&1; then
++    ok "dpkg -i sans erreur"
++else
++    ko "dpkg -i en erreur"
++    grep -B12 'error processing archive' "$LOG" | sed 's/^/    /' | head -40
++fi
++grep -qiE 'erreur|error' "$LOG" && { echo "    messages :"; grep -iE 'erreur|error' "$LOG" | sed 's/^/    /' | head; }
++V=$(dpkg-deb -f "$(ls "$DEBS"/cix-gpu-umd_*.deb | head -1)" Version)
++for p in cix-gpu-umd cix-gpu-tools cix-vpu-umd cix-audio-dsp cix-noe-umd cix-isp-umd cix-module-firmware cix-proprietary; do
++    check "$p $V configuré" "[ \"\$(in_c dpkg-query -W -f='\${Version} \${Status}' $p)\" = '$V install ok installed' ]"
++done
++check "conffile obsolète mali.json retiré" "[ ! -e '$C/etc/vulkan/icd.d/mali.json' ]"
++check "unité obsolète /etc/systemd/system retirée" "[ ! -e '$C/etc/systemd/system/graphics-switch.service' ]"
++check "unité isp obsolète retirée" "[ ! -e '$C/etc/systemd/system/isp-daemon.service' ]"
++check "ld.so.conf d'origine retiré (géré au boot)" "[ ! -e '$C/etc/ld.so.conf.d/00-cixgpu-pro.conf' ]"
++check "plus de .so sous /etc" "[ ! -e '$C/etc/vulkan/implicit_layer.d/libVkLayer_window_system_integration.so' ]"
++check "unité sous /usr/lib/systemd/system" "[ -f '$C/usr/lib/systemd/system/graphics-switch.service' ]"
++check "graphics-switch.service activé" "[ -L '$C/etc/systemd/system/multi-user.target.wants/graphics-switch.service' ]"
++check "isp-daemon NON activé (libdrm_cix absente)" "[ ! -e '$C/etc/systemd/system/multi-user.target.wants/isp-daemon.service' ]"
++check "règle udev sous /usr/lib/udev" "grep -q uaccess '$C/usr/lib/udev/rules.d/99-cma-device.rules'"
++check "ancienne règle udev 0666 inactive" "! grep -qsE '^SUBSYSTEM.*MODE=\"0666\"' '$C/lib/udev/rules.d/99-cma-device.rules'"
++check "outils transférés à cix-gpu-tools" "[ \"\$(in_c dpkg -S /usr/bin/malisc | cut -d: -f1)\" = cix-gpu-tools ]"
++check "libmali installée" "[ -f '$C/opt/cixgpu-pro/lib/aarch64-linux-gnu/libmali.so.0.54.1' ]"
++check "couche WSI hors de /etc" "[ -f '$C/opt/cixgpu-pro/lib/aarch64-linux-gnu/libVkLayer_window_system_integration.so' ]"
++check "libnoe multiarch + lien compat" "[ -f '$C/usr/lib/aarch64-linux-gnu/libnoe.so.3.1.0' ] && [ -e '$C/usr/share/cix/lib/libnoe.so' ]"
++check "libnoe.a non livrée" "[ ! -e '$C/usr/share/cix/lib/libnoe.a' ]"
++check "malisc_host (x86) non livré" "[ ! -e '$C/usr/share/cix/bin/malisc_host' ]"
++check "firmware GPU r54" "[ -f '$C/usr/lib/firmware/mali_csffw.bin' ]"
++check "/etc/default/cix-graphics (conffile)" "grep -q CIX_GRAPHICS_MODE '$C/etc/default/cix-graphics'"
++check "aucun fichier livré sous /lib (usr fusionné)" "! in_c dpkg -L cix-gpu-umd cix-isp-umd | grep -qE '^/lib/'"
++check "page de manuel" "[ -f '$C/usr/share/man/man8/graphics-switch.sh.8.gz' ]"
++check "dpkg --verify propre" "[ -z \"\$(in_c dpkg --verify cix-gpu-umd cix-gpu-tools cix-noe-umd cix-isp-umd 2>&1)\" ]"
++
++echo "== Simulation d'activation (comme au démarrage)"
++mkdir -p "$C/etc/glvnd/egl_vendor.d"
++in_c sh /usr/bin/graphics-switch.sh cix >/dev/null 2>&1 || true
++check "liens actifs après « cix »" "[ -L '$C/etc/vulkan/icd.d/mali.json' ] && [ -f '$C/etc/ld.so.conf.d/00-cixgpu-pro.conf' ]"
++check "cible du lien ICD valide" "[ -f \"$C\$(readlink '$C/etc/vulkan/icd.d/mali.json')\" ]"
++
++echo "== Suppression (remove)"
++in_c "${DPKG[@]}" -r cix-proprietary cix-gpu-tools cix-gpu-umd cix-isp-umd >"$W/rm.log" 2>&1 \
++    && ok "dpkg -r sans erreur" || { ko "dpkg -r en erreur"; tail -20 "$W/rm.log"; }
++check "entrées /etc gérées supprimées" "[ ! -e '$C/etc/vulkan/icd.d/mali.json' ] && [ ! -e '$C/etc/ld.so.conf.d/00-cixgpu-pro.conf' ]"
++check "conffile conservé après remove" "[ -f '$C/etc/default/cix-graphics' ]"
++
++echo "== Purge"
++in_c "${DPKG[@]}" -P cix-gpu-umd cix-isp-umd cix-noe-umd cix-audio-dsp cix-vpu-umd cix-module-firmware >"$W/purge.log" 2>&1 \
++    && ok "dpkg -P sans erreur" || { ko "dpkg -P en erreur"; tail -20 "$W/purge.log"; }
++check "conffile supprimé après purge" "[ ! -e '$C/etc/default/cix-graphics' ]"
++check "lien wants supprimé" "[ ! -e '$C/etc/systemd/system/multi-user.target.wants/graphics-switch.service' ]"
++check "aucun reste sous /opt/cixgpu-pro" "[ ! -e '$C/opt/cixgpu-pro/lib/aarch64-linux-gnu/libmali.so.0.54.1' ]"
++
++rm -rf "$C/tmp/debs" "$C/tmp/old"
++echo
++echo "Résultat : $PASS réussi(s), $FAIL échec(s)"
++[ "$FAIL" -eq 0 ]
+diff --git a/packaging/tests/verify.sh b/packaging/tests/verify.sh
+new file mode 100755
+index 0000000..c099df2
+--- /dev/null
++++ b/packaging/tests/verify.sh
+@@ -0,0 +1,246 @@
++#!/usr/bin/env bash
++# =============================================================================
++# verify.sh — vérifications automatiques du dépôt et des paquets construits.
++#
++#   1. scripts shell : syntaxe + shellcheck, aucun CRLF
++#   2. manifestes JSON (Vulkan, EGL) : syntaxe et chemins cohérents
++#   3. unités systemd (systemd-analyze verify) et règle udev (udevadm verify)
++#   4. en-têtes publics : compilation C11/C++17 -Werror (aarch64) et édition
++#      de liens réelle contre libnoe.so ; erreur attendue sur l'API absente
++#   5. paquets : champs control, absence de /lib, d'ELF x86, de __pycache__
++#   6. binaires sous qemu-aarch64 : chargement + exécution (--version)
++#   7. tests unitaires de graphics-switch.sh
++# Les étapes dont l'outil est absent sont ignorées et signalées.
++#
++# Usage : packaging/tests/verify.sh [répertoire-debs]   (défaut : build/debs)
++# Outils : shellcheck, python3, systemd-analyze, udevadm,
++#          gcc/g++-aarch64-linux-gnu, qemu-aarch64, dpkg-deb
++# =============================================================================
++set -uo pipefail
++
++HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++REPO=$(cd "$HERE/../.." && pwd)
++SRC=$REPO/cix_proprietary-debs
++DEBS=${1:-$REPO/build/debs}
++SYSROOT=/usr/aarch64-linux-gnu
++PASS=0; FAIL=0; SKIP=0
++W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
++
++ok()   { PASS=$((PASS + 1)); printf '  \033[32mOK\033[0m   %s\n' "$1"; }
++ko()   { FAIL=$((FAIL + 1)); printf '  \033[31mÉCHEC\033[0m %s\n' "$1"; }
++skip() { SKIP=$((SKIP + 1)); printf '  \033[33mSAUT\033[0m %s\n' "$1"; }
++have() { command -v "$1" >/dev/null 2>&1; }
++section() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
++
++# --------------------------------------------------------------------------
++section "1. Scripts shell"
++mapfile -t SCRIPTS < <(cd "$REPO" && git ls-files -co --exclude-standard '*.sh' \
++    | grep -v '^build/' ; cd "$REPO" && ls packaging/debian/*/{preinst,postinst,prerm,postrm} 2>/dev/null)
++crlf=0
++for f in "${SCRIPTS[@]}"; do
++    if grep -qU $'\r' "$REPO/$f"; then ko "CRLF : $f"; crlf=1; fi
++done
++[ "$crlf" -eq 0 ] && ok "aucune fin de ligne CRLF (${#SCRIPTS[@]} scripts)"
++if have shellcheck; then
++    # Scripts mainteneur : jetons @...@ remplacés pour l'analyse.
++    sc_fail=0
++    for f in "${SCRIPTS[@]}"; do
++        sed -e 's/@CONFFILES@/a b/g' -e 's/@VERSION@/1.0/g' "$REPO/$f" > "$W/sc.sh"
++        if ! (cd "$(dirname "$REPO/$f")" && shellcheck -x -S warning -s "$(head -1 "$W/sc.sh" | grep -q bash && echo bash || echo sh)" "$W/sc.sh" >/dev/null 2>&1); then
++            ko "shellcheck : $f"; sc_fail=1
++        fi
++    done
++    [ "$sc_fail" -eq 0 ] && ok "shellcheck (niveau warning) sur tous les scripts"
++else
++    skip "shellcheck absent"
++fi
++
++# --------------------------------------------------------------------------
++section "2. Manifestes JSON"
++for j in "$SRC"/cix-gpu-umd/etc/vulkan/icd.d/mali.json \
++         "$SRC"/cix-gpu-umd/etc/vulkan/implicit_layer.d/VkLayer_window_system_integration.json \
++         "$SRC"/cix-gpu-umd/opt/cixgpu-compat/share/glvnd/egl_vendor.d/40_cix.json; do
++    if python3 - "$j" <<'PY'
++import json, sys, os
++d = json.load(open(sys.argv[1]))
++# Chemin de bibliothèque absolu et existant dans l'arborescence installée.
++lib = (d.get("ICD") or d.get("layer"))["library_path"]
++assert lib.startswith("/"), f"chemin non absolu : {lib}"
++if "layer" in d:
++    for e in d["layer"]["device_extensions"] + d["layer"]["instance_extensions"]:
++        assert e.get("name"), f"extension sans nom : {e}"
++PY
++    then ok "$(basename "$j")"; else ko "$(basename "$j")"; fi
++done
++
++# --------------------------------------------------------------------------
++section "3. systemd / udev"
++if have systemd-analyze; then
++    for u in "$SRC"/cix-gpu-umd/etc/systemd/system/graphics-switch.service \
++             "$SRC"/cix-isp-umd/etc/systemd/system/isp-daemon.service; do
++        install -m 0644 "$u" "$W/"
++        # Les exécutables n'existent pas sur l'hôte : seules les erreurs de
++        # syntaxe/directives sont retenues.
++        out=$(systemd-analyze verify --man=no "$W/$(basename "$u")" 2>&1 \
++              | grep -vE 'is not executable|No such file|Command .* is not executable|Failed to prepare filename|Unit .* not found|gdm\.service|display-manager' || true)
++        if [ -z "$out" ]; then ok "$(basename "$u")"; else ko "$(basename "$u") : $out"; fi
++    done
++else
++    skip "systemd-analyze absent"
++fi
++if have udevadm && udevadm verify --help >/dev/null 2>&1; then
++    if udevadm verify --no-style "$SRC/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules" >/dev/null 2>&1; then
++        ok "99-cma-device.rules"
++    else
++        ko "99-cma-device.rules : $(udevadm verify "$SRC/cix-gpu-umd/lib/udev/rules.d/99-cma-device.rules" 2>&1 | head -3)"
++    fi
++else
++    skip "udevadm verify indisponible (systemd < 253)"
++fi
++
++# --------------------------------------------------------------------------
++section "4. En-têtes et édition de liens (aarch64, armv9-a)"
++CC=aarch64-linux-gnu-gcc; CXX=aarch64-linux-gnu-g++
++NOE_H=$SRC/cix-noe-umd/usr/share/cix/include/npu/cix_noe_standard_api.h
++DSP_H=$SRC/cix-audio-dsp/usr/share/cix/include/cix_dsp_api.h
++NOE_LIB=$SRC/cix-noe-umd/usr/share/cix/lib
++if have "$CC" && have "$CXX"; then
++    for h in "$NOE_H" "$DSP_H"; do
++        printf '#include "%s"\nint main(void){return 0;}\n' "$h" > "$W/t.c"
++        if $CC -std=c11 -march=armv9-a -Wall -Wextra -Wpedantic -Werror -c "$W/t.c" -o "$W/t.o" 2>"$W/err"; then
++            ok "C11 -Werror : $(basename "$h")"; else ko "C11 : $(basename "$h") $(head -3 "$W/err")"; fi
++        cp "$W/t.c" "$W/t.cpp"
++        if $CXX -std=c++17 -march=armv9-a -Wall -Wextra -Werror -c "$W/t.cpp" -o "$W/t.o" 2>"$W/err"; then
++            ok "C++17 -Werror : $(basename "$h")"; else ko "C++17 : $(basename "$h") $(head -3 "$W/err")"; fi
++    done
++    # Programme réel utilisant l'API exportée, lié contre libnoe.so.
++    cat > "$W/noe.c" <<EOF
++#include "$NOE_H"
++#include <stdio.h>
++int main(void)
++{
++    noe_context_t ctx = NULL;
++    noe_status_t st = noe_init_context(&ctx, NOE_DEVICE_AIPU);
++    const char *msg = NULL;
++    noe_get_error_message(ctx, st, &msg);
++    printf("noe_init_context -> %d (%s)\n", (int)st, msg ? msg : "?");
++    if (st == NOE_STATUS_SUCCESS)
++        noe_deinit_context(ctx);
++    return 0;
++}
++EOF
++    if $CC -std=c11 -march=armv9-a -O2 -Wall -Werror "$W/noe.c" -L"$NOE_LIB" -lnoe \
++          -Wl,--no-undefined -o "$W/noe_test" 2>"$W/err"; then
++        ok "édition de liens contre libnoe.so (-Wl,--no-undefined)"
++        if have qemu-aarch64 && [ -d "$SYSROOT" ]; then
++            if out=$(QEMU_LD_PREFIX=$SYSROOT LD_LIBRARY_PATH=$NOE_LIB timeout 30 qemu-aarch64 "$W/noe_test" 2>&1); then
++                ok "exécution qemu sans NPU : « $(echo "$out" | tail -1) »"
++            else
++                ko "exécution qemu : $out"
++            fi
++        fi
++    else
++        ko "édition de liens libnoe : $(head -5 "$W/err")"
++    fi
++    printf '#include "%s"\nint f(noe_context_t c){return (int)noe_job_concel(c,1);}\n' "$NOE_H" > "$W/bad.c"
++    if $CC -c "$W/bad.c" -o "$W/bad.o" 2>"$W/err"; then
++        ko "appel d'une fonction non exportée NON détecté"
++    elif grep -q 'non implemente' "$W/err"; then
++        ok "appel d'une fonction non exportée -> erreur de compilation explicite"
++    else
++        ko "erreur inattendue : $(head -2 "$W/err")"
++    fi
++else
++    skip "compilateur croisé aarch64 absent (apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu)"
++fi
++
++# --------------------------------------------------------------------------
++section "5. Paquets construits ($DEBS)"
++if ! ls "$DEBS"/*.deb >/dev/null 2>&1; then
++    skip "aucun paquet : lancer packaging/build-debs.sh"
++else
++    mkdir -p "$W/x"
++    for d in "$DEBS"/*.deb; do
++        p=$(dpkg-deb -f "$d" Package)
++        dpkg-deb -x "$d" "$W/x"
++        # Liste lue une seule fois (un « grep -q » en sortie de pipe
++        # interromprait dpkg-deb : faux négatifs avec pipefail).
++        listing=$(dpkg-deb -c "$d" | awk '{print $6}')
++        bad=""
++        grep -qE '^\./lib/' <<< "$listing" && bad+=" fichiers-sous-/lib"
++        grep -q '__pycache__' <<< "$listing" && bad+=" __pycache__"
++        [ -n "$(dpkg-deb -f "$d" Version)" ] || bad+=" sans-version"
++        grep -q "usr/share/doc/$p/copyright" <<< "$listing" || bad+=" sans-copyright"
++        grep -q "usr/share/doc/$p/changelog.Debian.gz" <<< "$listing" || bad+=" sans-changelog"
++        if [ -z "$bad" ]; then ok "$p $(dpkg-deb -f "$d" Version) ($(dpkg-deb -f "$d" Architecture))"; else ko "$p :$bad"; fi
++    done
++    if python3 "$REPO/packaging/lib/elfinfo.py" scan "$W/x" | python3 -c '
++import json,sys
++d=json.load(sys.stdin)
++x86=[f["path"] for f in d["foreign"] if f["machine"]==62]
++sys.exit(1 if x86 else 0)'; then
++        ok "aucun binaire x86-64 dans les paquets"
++    else
++        ko "binaire x86-64 présent"
++    fi
++
++    section "6. Binaires sous qemu-aarch64"
++    if have qemu-aarch64 && [ -x "$SYSROOT/lib/ld-linux-aarch64.so.1" ]; then
++        export QEMU_LD_PREFIX=$SYSROOT
++        LP=$W/x/usr/lib/aarch64-linux-gnu:$W/x/opt/cixgpu-pro/lib/aarch64-linux-gnu
++        for b in usr/share/cix/bin/clang usr/share/cix/bin/llvm-spirv \
++                 usr/share/cix/bin/params_parser usr/bin/malisc usr/bin/mali_clcc; do
++            [ -f "$W/x/$b" ] || { skip "$b absent"; continue; }
++            # Exécution dans un répertoire jetable : params_parser écrit
++            # calibration.json / tuning.json dans le répertoire courant.
++            mkdir -p "$W/run"
++            out=$(cd "$W/run" && LD_LIBRARY_PATH=$LP timeout 120 qemu-aarch64 "$W/x/$b" --version 2>&1 | head -1)
++            if echo "$out" | grep -qE 'error while loading|GLIBC_|GLIBCXX_|Illegal instruction|Segmentation'; then
++                ko "$b : $out"
++            else
++                ok "$b se charge et s'exécute (« ${out:0:60} »)"
++            fi
++        done
++        # Fermeture des dépendances : les bibliothèques système absentes du
++        # sysroot croisé (libdrm, wayland, xcb...) sont remplacées par des
++        # bibliothèques vides portant le bon SONAME ; ld.so --list doit alors
++        # tout résoudre. Une bibliothèque ni système ni fournie par les paquets
++        # (ex. libdrm_cix.so.1) apparaît « not found ».
++        if have "$CC"; then
++            mkdir -p "$W/stubs"
++            for so in $(awk '!/^#/ && NF==2 && $2!="libc6" && $2!="libstdc++6" && $2!="libgcc-s1" {print $1}' \
++                        "$REPO/packaging/lib/shlibs.map"); do
++                echo 'void cix_stub(void){}' | $CC -x c - -shared -fPIC -Wl,-soname,"$so" -o "$W/stubs/$so"
++            done
++            unresolved=""; n=0
++            while IFS= read -r f; do
++                n=$((n + 1))
++                out=$(qemu-aarch64 "$SYSROOT/lib/ld-linux-aarch64.so.1" \
++                      --library-path "$LP:$W/stubs:$SYSROOT/lib" --list "$f" 2>&1)
++                miss=$(echo "$out" | grep -oE '[^[:space:]]+ => not found|loading shared libraries: [^:]+' \
++                       | sed -E 's/ => not found//; s/.*libraries: //' | sort -u | tr '\n' ' ')
++                [ -n "$miss" ] && unresolved+="${f#"$W"/x/} : $miss"$'\n'
++            done < <(find "$W/x" -type f \( -perm -u+x -o -name '*.so*' \) -exec sh -c \
++                'head -c 20 "$1" | od -An -tx1 | tr -d " \n" | grep -qE "^7f454c46020101000000000000000000(02|03)00b700" && echo "$1"' _ {} \;)
++            other=$(echo "$unresolved" | grep -v 'libdrm_cix.so.1 $' | grep -v '^$' || true)
++            if [ -z "$other" ]; then
++                ok "dépendances de $n ELF arm64 résolues (seule exception attendue : libdrm_cix.so.1 d'isp_app)"
++            else
++                ko "bibliothèques non résolues :"$'\n'"$other"
++            fi
++        fi
++    else
++        skip "qemu-aarch64 ou sysroot $SYSROOT absent (apt install qemu-user libc6-arm64-cross)"
++    fi
++fi
++
++# --------------------------------------------------------------------------
++section "7. Tests unitaires graphics-switch.sh"
++if bash "$HERE/test-graphics-switch.sh" > "$W/gs.log" 2>&1; then
++    ok "$(tail -1 "$W/gs.log")"
++else
++    ko "test-graphics-switch.sh"; tail -20 "$W/gs.log"
++fi
++
++printf '\nBilan : %d réussi(s), %d échec(s), %d ignoré(s)\n' "$PASS" "$FAIL" "$SKIP"
++[ "$FAIL" -eq 0 ]
